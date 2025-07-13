@@ -1,0 +1,19 @@
+Detected number of images for analysis: 2
+ 
+Analyzing image 1 out of 2:
+plate1-20250616-165840-day
+Processing group 1 out of 3 : AM M 626.
+Processing group 2 out of 3 : AM M 468.
+Processing group 3 out of 3 : AM M 309.
+ 
+Analyzing image 2 out of 2:
+plate1-20250617-165839-day
+Processing group 1 out of 3 : AM M 469.
+Processing group 2 out of 3 : AM M 309.
+Processing group 3 out of 3 : AM M 626.
+ 
+All Done!
+Your quantification results are saved in the folder C:\Users\Alyona\Desktop\Demo\IJM results 20250713-131556\
+ 
+ 
+Alyona Minina. 2025.
