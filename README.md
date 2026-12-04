@@ -162,11 +162,10 @@ Save combined results exports data, statistics, charts as PNG and PDF, and a sum
 </details>
 
 <details>
-<summary> STEP 2. Install the packages SPIRO Analyzer needs (is needed only once) ( is need only once) </summary>
+<summary> STEP 2. Install the packages SPIRO Analyzer needs (is needed only once)</summary>
  <br>
  
-1. Open the "SPIRO Analyzer Open CV" folder in File Explorer
-   (the folder that contains this text file).
+1. Download and unzip this repository and open the "SPIRO Analyzer Open CV" folder in File Explorer.
 2. Click once in the address bar at the top of the window (where the folder
    path is shown), type  cmd  and press Enter.
    A black Command Prompt window opens, already pointing at this folder.
@@ -242,7 +241,7 @@ or the Microsoft Store opens when you type python<br>
 <summary> STEP 2. Install the packages SPIRO Analyzer needs (is needed only once) </summary>
  <br>
  
-1. Open Terminal: Finder > Applications > Utilities > Terminal.
+1. Download and unzip this repository, it will contain "SPIRO Analyzer Open CV" folder.
 2. In Terminal, type  cd  followed by a space (do not press Return yet).
 3. Drag the "SPIRO Analyzer Open CV" folder from Finder into the Terminal
    window. Its path appears after "cd ". Now press Return.
