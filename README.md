@@ -1,4 +1,4 @@
-# SPIRO Analyzer
+## SPIRO Analyzer
 
 A semi-automated software combining the previously separated ImageJ macro and R scripts of SPIRO assays into a single GUI that uses OpenCV.
 
@@ -135,4 +135,161 @@ Growth comparisons use either individual seedlings or plate averages at each tim
 <br>
 Save combined results exports data, statistics, charts as PNG and PDF, and a summary. The saved recipe records the input results and group selections so you can reopen the same comparison.
 
+</details>
+
+<br>
+<br>
+<br>
+
+### How to start SPIRO analyzer in Windows OS
+
+<details>
+<summary> STEP 1. Install Python ( is need only once) </summary>
+<br>
+ 
+1. Go to https://www.python.org/downloads/
+2. Click the yellow "Download Python" button and run the file you downloaded.
+3. If the installer shows a box "Add python.exe to PATH", tick it.
+   This is important: without it, the commands below are not found.
+4. Click "Install Now" and wait until it says the installation was successful.
+   If a window asks whether to continue setting up Python, answer Yes.
+</details>
+
+<details>
+<summary> STEP 2. Install the packages SPIRO Analyzer needs (is needed only once) ( is need only once) </summary>
+ <br>
+ 
+1. Open the "SPIRO Analyzer Open CV" folder in File Explorer
+   (the folder that contains this text file).
+2. Click once in the address bar at the top of the window (where the folder
+   path is shown), type  cmd  and press Enter.
+   A black Command Prompt window opens, already pointing at this folder.
+3. Copy this line, paste it into the black window (right-click pastes) and
+   press Enter:
+
+       python -m pip install -r requirements.txt
+
+4. Wait until it finishes. It downloads several packages and can take a few
+   minutes. It is done when the blinking cursor appears again after a line
+   starting with "Successfully installed".
+</details>
+
+
+<details>
+<summary> STEP 3. Start SPIRO Analyzer (every time) </summary>
+<br>
+ 
+1. Open the "SPIRO Analyzer Open CV" folder, click in the address bar, type
+   cmd  and press Enter, as in step 2.
+2. Type this line and press Enter:
+
+       python spiro_gui_v2.py
+
+3. The SPIRO Analyzer window opens after a few seconds.
+   Keep the black window open while you work: closing it closes the program.
+</details>
+
+<details>
+<summary> Troubleshooting </summary>
+ <br>
+ 
+- "python is not recognized as an internal or external command",
+or the Microsoft Store opens when you type python<br>
+    Windows cannot find Python. Try the same commands with  py  instead of
+    python  (for example  py spiro_gui_v2.py ). If that does not work
+    either, run the Python installer again, choose "Modify" or reinstall,
+    tick "Add python.exe to PATH", then close the black window and open a
+    new one.
+
+- "No module named ..." (for example "No module named cv2")<br>
+    The packages are missing. Do step 2 again.
+
+- "can't open file ... spiro_gui_v2.py"<br>
+    The black window is not pointing at the SPIRO Analyzer folder. Open it
+    from the folder's address bar as described in step 3.
+
+- The program stops with an error<br>
+    Copy the text from the black window and send it to the person who gave
+    you SPIRO Analyzer.
+</details>
+<br>
+<br>
+
+### How to start SPIRO analyzer in Mac OS
+<details>
+<summary> STEP 1. Install Python ( is need only once) </summary>
+<br> 
+ 
+1. Go to https://www.python.org/downloads/
+2. Click the yellow "Download Python" button and open the .pkg file you
+   downloaded.
+3. Click through the installer (Continue, Agree, Install) and enter your
+   Mac password when asked.
+   Use this installer from python.org, not Homebrew: Homebrew's Python
+   usually cannot show the SPIRO Analyzer window.
+</details>
+
+<details>
+<summary> STEP 2. Install the packages SPIRO Analyzer needs (is needed only once) ( is need only once) </summary>
+ <br>
+ 
+1. Open Terminal: Finder > Applications > Utilities > Terminal.
+2. In Terminal, type  cd  followed by a space (do not press Return yet).
+3. Drag the "SPIRO Analyzer Open CV" folder from Finder into the Terminal
+   window. Its path appears after "cd ". Now press Return.
+   Terminal now points at this folder.
+4. Copy this line, paste it into Terminal (Command-V) and press Return:
+
+       python3 -m pip install -r requirements.txt
+
+5. Wait until it finishes. It downloads several packages and can take a few
+   minutes. It is done when the prompt (ending in % or $) appears again
+   after a line starting with "Successfully installed".
+</details>
+
+<details>
+<summary> STEP 3. Start SPIRO Analyzer (every time) </summary>
+<br>
+ 
+1. Open Terminal and point it at the folder, as in step 2, points 1-3.
+2. Type this line and press Return:
+
+       python3 spiro_gui_v2.py
+
+3. The SPIRO Analyzer window opens after a few seconds.
+   Keep Terminal open while you work: closing it closes the program.
+4. The first time you open images in Desktop, Documents or Downloads, macOS
+   asks whether Terminal may access that folder. Click "Allow", otherwise
+   the experiment cannot be loaded.
+</details>
+
+
+<details>
+<summary> Troubleshooting </summary>
+<br>
+ 
+- "command not found: python3", or a window offers to install
+- "command line developer tools"<br>
+    Python from python.org is not installed. Do step 1, then close
+    Terminal and open it again.
+
+- "No module named ..." (for example "No module named cv2")<br>
+    The packages are missing. Do step 2 again.
+
+- "error: externally-managed-environment"<br>
+    Terminal is using Homebrew's Python instead of the python.org one.<br>
+    Install Python from python.org (step 1), then close Terminal, open it
+    again and repeat step 2.
+
+- "No module named '_tkinter'"<br>
+    This Python cannot show windows. Install Python from python.org
+    (step 1), then close Terminal, open it again and repeat steps 2 and 3.
+
+- "can't open file ... spiro_gui_v2.py"<br>
+    Terminal is not pointing at the SPIRO Analyzer folder. Repeat step 2,
+    points 2-3.
+
+- The program stops with an error<br>
+    Copy the text from Terminal and send it to the person who gave you
+    SPIRO Analyzer.
 </details>
