@@ -141,7 +141,10 @@ Save combined results exports data, statistics, charts as PNG and PDF, and a sum
 <br>
 <br>
 
-### How to start SPIRO analyzer in Windows OS
+<h3>
+  <img src="https://cdn.jsdelivr.net/gh/devicons/devicon@latest/icons/windows11/windows11-original.svg" width="22">
+  How to start SPIRO Analyzer on Windows
+</h3>
 
 <details>
 <summary> STEP 1. Install Python ( is need only once) </summary>
@@ -215,7 +218,10 @@ or the Microsoft Store opens when you type python<br>
 <br>
 <br>
 
-### How to start SPIRO analyzer in Mac OS
+<h3>
+  <img src="https://cdn.jsdelivr.net/gh/devicons/devicon@latest/icons/apple/apple-original.svg" width="22">
+  How to start SPIRO Analyzer on macOS
+</h3>
 <details>
 <summary> STEP 1. Install Python ( is need only once) </summary>
 <br> 
