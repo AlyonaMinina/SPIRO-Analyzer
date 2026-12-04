@@ -1,0 +1,77 @@
+HOW TO START SPIRO ANALYZER ON macOS
+====================================
+
+SPIRO Analyzer is written in Python. Your computer needs Python and a few
+add-on packages before it can run. You do steps 1 and 2 only once.
+After that, starting the program is step 3.
+
+Keep all files in this folder together. The program needs every one of them.
+
+
+STEP 1. Install Python (once)
+-----------------------------
+1. Go to https://www.python.org/downloads/
+2. Click the yellow "Download Python" button and open the .pkg file you
+   downloaded.
+3. Click through the installer (Continue, Agree, Install) and enter your
+   Mac password when asked.
+   Use this installer from python.org, not Homebrew: Homebrew's Python
+   usually cannot show the SPIRO Analyzer window.
+
+
+STEP 2. Install the packages SPIRO Analyzer needs (once)
+--------------------------------------------------------
+1. Open Terminal: Finder > Applications > Utilities > Terminal.
+2. In Terminal, type  cd  followed by a space (do not press Return yet).
+3. Drag the "SPIRO Analyzer Open CV" folder from Finder into the Terminal
+   window. Its path appears after "cd ". Now press Return.
+   Terminal now points at this folder.
+4. Copy this line, paste it into Terminal (Command-V) and press Return:
+
+       python3 -m pip install -r requirements.txt
+
+5. Wait until it finishes. It downloads several packages and can take a few
+   minutes. It is done when the prompt (ending in % or $) appears again
+   after a line starting with "Successfully installed".
+
+
+STEP 3. Start SPIRO Analyzer (every time)
+-----------------------------------------
+1. Open Terminal and point it at the folder, as in step 2, points 1-3.
+2. Type this line and press Return:
+
+       python3 spiro_analyzer_openCV_v1.py
+
+3. The SPIRO Analyzer window opens after a few seconds.
+   Keep Terminal open while you work: closing it closes the program.
+4. The first time you open images in Desktop, Documents or Downloads, macOS
+   asks whether Terminal may access that folder. Click "Allow", otherwise
+   the experiment cannot be loaded.
+
+
+IF SOMETHING GOES WRONG
+-----------------------
+"command not found: python3", or a window offers to install
+"command line developer tools"
+    Python from python.org is not installed. Do step 1, then close
+    Terminal and open it again.
+
+"No module named ..." (for example "No module named cv2")
+    The packages are missing. Do step 2 again.
+
+"error: externally-managed-environment"
+    Terminal is using Homebrew's Python instead of the python.org one.
+    Install Python from python.org (step 1), then close Terminal, open it
+    again and repeat step 2.
+
+"No module named '_tkinter'"
+    This Python cannot show windows. Install Python from python.org
+    (step 1), then close Terminal, open it again and repeat steps 2 and 3.
+
+"can't open file ... spiro_analyzer_openCV_v1.py"
+    Terminal is not pointing at the SPIRO Analyzer folder. Repeat step 2,
+    points 2-3.
+
+The program stops with an error
+    Copy the text from Terminal and send it to the person who gave you
+    SPIRO Analyzer.

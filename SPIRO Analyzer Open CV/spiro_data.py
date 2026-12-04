@@ -219,19 +219,6 @@ def load_full(path: str) -> np.ndarray:
         raise FileNotFoundError(f'Cannot read: {path}')
     return img
 
-def green_channel(img: np.ndarray) -> np.ndarray:
-    """
-    G-R channel, clipped to [0,255].
-    Suppresses plastic (G-R≈-17→0), consistent day+night.
-    """
-    g = img[:,:,1].astype(np.int16)
-    r = img[:,:,2].astype(np.int16)
-    return np.clip(g - r, 0, 255).astype(np.uint8)
-
-def to_display_rgb(img_bgr: np.ndarray) -> np.ndarray:
-    """BGR → RGB for PIL/Tkinter display."""
-    return cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
-
 
 # ══════════════════════════════════════════════════════════════════════
 # DISPLAY-RES CACHE
@@ -288,7 +275,3 @@ class DisplayCache:
     def clear(self):
         with self._lock:
             self._cache.clear()
-
-    def loaded_count(self) -> int:
-        with self._lock:
-            return len(self._cache)

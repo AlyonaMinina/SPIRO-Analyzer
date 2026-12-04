@@ -1,4 +1,4 @@
-"""Launch the SPIRO Analyzer workflow with `python spiro_gui_v2.py`."""
+"""SPIRO Analyzer (OpenCV) v1. Start it with `python spiro_analyzer_openCV_v1.py`."""
 
 import csv
 import json
@@ -17,8 +17,8 @@ import pandas as pd
 from spiro_assays_v2 import (GERMINATION, LATERAL_ROOT_COUNT, ROOT_LAYERS, ROOT_METRICS, ROOT_TOTAL_COMPONENTS,
                             SELECTED_FRAME, SHOOT_CHLOROSIS, SHOOT_CHLOROSIS_BLUE,
                             SHOOT_LAYERS, SHOOT_METRICS, assay_chart, assay_endpoints, assay_statistics, assay_tracks,
-                            endpoint_figure, load_growth_normalization, selected_system_total, track_identities)
-from spiro_charts import white_chart_exports
+                            load_growth_normalization, selected_system_total, track_identities)
+from spiro_charts import endpoint_figure, white_chart_exports
 from spiro_combine import (ASSAYS, NORMALIZATIONS, RECIPE_FORMAT, SETTINGS_FORMAT, SINCE_GERMINATION, Selection,
                            combined_rows, default_colors, duration_message, duration_spans, durations_differ,
                            endpoint_chart, experiment_folder, find_saves, germination_chart, germination_group_chart,
@@ -34,9 +34,9 @@ from PIL import Image, ImageFilter
 from spiro_growth import (GROWTH_SEGMENTATION_DEFAULTS, LOCAL_MEDIAN, ROLLING_BALL, ROOT_SEGMENTATION_DEFAULTS,
                           GrowthMeasurement, GrowthOverlay, _foreground, _length_in_cm, traced_root_pixels, track_growth)
 from spiro_growth_debug import write_growth_debug
-from spiro_gui import (ACCENT, BG, FG, GREEN, PANEL, SEED_TABLE_VIEW, UI_FONT, UI_FONT_BOLD,
-                       UI_FONT_SM, YELLOW, RoundedButton, SpiroApp as OriginalApp,
-                       _preview_geometry, _preview_zoom, piltk)
+from spiro_base import (ACCENT, BG, FG, GREEN, PANEL, SEED_TABLE_VIEW, UI_FONT, UI_FONT_BOLD,
+                       UI_FONT_SM, YELLOW, RoundedButton, SpiroBase,
+                       _preview_geometry, _preview_zoom, cv2pil, piltk)
 from spiro_info import INFO_TOPICS
 from spiro_seeds import (DEFAULT_PERIM_THRESH, DEFAULT_PERSIST_N, SEED_SEGMENTATION_DEFAULTS,
                          SEED_SEGMENTATION_LEGACY, GerminationResult, detect_seedlings_in_roi,
@@ -45,7 +45,6 @@ import spiro_style
 from spiro_style import (HEADING, HINT, MASK_CASING, PILL, WARNING, SleekSlider, apply_sleek_theme,
                          mask_swatch, share_fonts, use_palette)
 from spiro_timeshift import apply_shift, describe_offset, plan_shift, update_saved_names
-from spiro_widgets import cv2pil
 
 
 def _sensitivity_text(value):
@@ -2667,7 +2666,7 @@ class CombinedTab:
         return 'break'
 
 
-class SpiroApp(OriginalApp):
+class SpiroApp(SpiroBase):
     """Alternative UI that uses the original scale, drift, and germination tools."""
 
     def __init__(self):
@@ -3678,13 +3677,13 @@ class SpiroApp(OriginalApp):
 
     @staticmethod
     def _raster_chart(figure):
-        chart = _HoverChart(OriginalApp._raster_chart(figure))
+        chart = _HoverChart(SpiroBase._raster_chart(figure))
         chart.hover = _chart_hover(figure, chart[0].size)
         return chart
 
     @staticmethod
     def _draw_chart_canvas(canvas, chart, empty_text):
-        OriginalApp._draw_chart_canvas(canvas, chart, empty_text)
+        SpiroBase._draw_chart_canvas(canvas, chart, empty_text)
         canvas._chart_hover = None
         hover = getattr(chart, 'hover', None)
         if hover is None:

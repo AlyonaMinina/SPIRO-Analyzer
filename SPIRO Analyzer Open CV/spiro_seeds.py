@@ -237,77 +237,6 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
 # PER-FRAME SEED MEASUREMENT
 # ══════════════════════════════════════════════════════════════════════
 
-def measure_seed(img: np.ndarray, cx: float, cy: float,
-                 r: int = 22) -> Optional[SeedMeasurement]:
-    """
-    Measure seed at (cx, cy) with search radius r (display-res pixels).
-    Returns SeedMeasurement or None if no blob found.
-    """
-    cx, cy = int(cx), int(cy)
-    x1, y1 = max(0, cx-r), max(0, cy-r)
-    x2, y2 = min(img.shape[1], cx+r), min(img.shape[0], cy+r)
-    if x2-x1 < 4 or y2-y1 < 4:
-        return None
-
-    crop = img[y1:y2, x1:x2]
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-
-    _, thresh = cv2.threshold(gray, 0, 255,
-                               cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    nl, lbl, stats, _ = cv2.connectedComponentsWithStats(thresh)
-    if nl < 2:
-        return None
-
-    # Pick component closest to crop center
-    crop_cx, crop_cy = r, r
-    best_i = 1
-    best_d = float('inf')
-    for i in range(1, nl):
-        ccx = stats[i, cv2.CC_STAT_LEFT] + stats[i, cv2.CC_STAT_WIDTH]//2
-        ccy = stats[i, cv2.CC_STAT_TOP]  + stats[i, cv2.CC_STAT_HEIGHT]//2
-        d   = (ccx-crop_cx)**2 + (ccy-crop_cy)**2
-        if d < best_d:
-            best_d = d; best_i = i
-
-    area  = float(stats[best_i, cv2.CC_STAT_AREA])
-    mask  = (lbl == best_i).astype(np.uint8) * 255
-    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-
-    perim = 0.0; ecc = 0.0; convexity = 1.0
-    if cnts:
-        c     = max(cnts, key=cv2.contourArea)
-        perim = float(cv2.arcLength(c, True))
-        hull  = cv2.convexHull(c)
-        h_a   = float(cv2.contourArea(hull))
-        convexity = area / h_a if h_a > 1 else 1.0
-        if len(c) >= 5:
-            ell  = cv2.fitEllipse(c)
-            a, b = ell[1][0]/2, ell[1][1]/2
-            if max(a,b) > 0:
-                ecc = float(np.sqrt(abs(1 - (min(a,b)/max(a,b))**2)))
-
-    # Annulus white fraction (radicle color signal)
-    r_in  = max(1, int(r * 0.75))
-    r_out = int(r * 1.35)
-    ann   = np.zeros(crop.shape[:2], np.uint8)
-    ccx, ccy = min(crop.shape[1]-1, r), min(crop.shape[0]-1, r)
-    cv2.circle(ann, (ccx, ccy), r_out, 255, -1)
-    cv2.circle(ann, (ccx, ccy), r_in,  0,   -1)
-    ann_px = crop[ann > 0]
-    white_frac = 0.0
-    if len(ann_px) > 0:
-        # White/cream: high brightness + low saturation
-        hsv_ann    = cv2.cvtColor(ann_px.reshape(-1,1,3), cv2.COLOR_BGR2HSV).reshape(-1,3)
-        white_mask = (hsv_ann[:,2] > 180) & (hsv_ann[:,1] < 60)
-        white_frac = float(white_mask.sum()) / len(ann_px)
-
-    return SeedMeasurement(
-        frame_idx=0, elapsed_h=0.0, mode='',
-        area_px=area, perim_px=perim,
-        convexity=convexity, eccentricity=ecc,
-        white_frac=white_frac,
-    )
-
 
 # ══════════════════════════════════════════════════════════════════════
 # ROLLING MEAN
@@ -433,44 +362,6 @@ def detect_germination(measurements: List[SeedMeasurement],
 # ══════════════════════════════════════════════════════════════════════
 # TRACK ALL SEEDS THROUGH TIMELAPSE
 # ══════════════════════════════════════════════════════════════════════
-
-def track_seeds(seeds: List[dict], frames_info: list,
-                imgs: List[np.ndarray],
-                search_r: int = 22,
-                roll_window: int = 3,
-                progress_cb=None) -> Dict[int, List[SeedMeasurement]]:
-    """
-    Track all seeds through all frames.
-    seeds: list of seed dicts (with 'id','cx','cy')
-    frames_info: list of FrameInfo objects
-    imgs: list of display-res BGR images (same order as frames_info)
-    Returns {seed_id: [SeedMeasurement per frame]}
-    """
-    n = len(frames_info)
-    all_meas = {s['id']: [] for s in seeds}
-
-    for i, (f, img) in enumerate(zip(frames_info, imgs)):
-        if progress_cb:
-            progress_cb(i+1, n, f'Measuring frame {i+1}/{n}…')
-        for s in seeds:
-            m = measure_seed(img, s['cx'], s['cy'], search_r)
-            if m is None:
-                # Fill with zeros so indexing stays consistent
-                m = SeedMeasurement(
-                    frame_idx=i, elapsed_h=f.elapsed_h, mode=f.mode,
-                    area_px=0, perim_px=0, convexity=1.0,
-                    eccentricity=0.0, white_frac=0.0)
-            else:
-                m.frame_idx = i
-                m.elapsed_h = f.elapsed_h
-                m.mode      = f.mode
-            all_meas[s['id']].append(m)
-
-    # Apply rolling mean per seed
-    for sid in all_meas:
-        apply_rolling_mean(all_meas[sid], roll_window)
-
-    return all_meas
 
 
 def detect_all_germinations(

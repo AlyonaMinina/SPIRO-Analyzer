@@ -8,11 +8,11 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from PIL import Image, ImageDraw, ImageFilter, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
-import spiro_gui
-from spiro_gui import BG, BG3, FG, PANEL, PANEL_BORDER, RoundedButton, SpiroSlider
-from spiro_gui import SPIRO_G as SPIRO_GREEN
+import spiro_base
+from spiro_base import BG, BG3, FG, PANEL, PANEL_BORDER, RoundedButton, SpiroSlider
+from spiro_base import SPIRO_G as SPIRO_GREEN
 
 SUPERSAMPLE = 4
 
@@ -211,9 +211,9 @@ def use_palette(*modules):
     """Swap in the lighter palette, fonts and buttons before any widget is built.
 
     The base theme reads these module constants when it styles widgets, so they are
-    replaced in spiro_gui and in every module that imported them by name.
+    replaced in spiro_base and in every module that imported them by name.
     """
-    for module in (spiro_gui, *modules):
+    for module in (spiro_base, *modules):
         for name, value in {**PALETTE, **FONT_SIZES}.items():
             if hasattr(module, name):
                 setattr(module, name, value)
@@ -226,7 +226,7 @@ def share_fonts(*modules):
     for module in modules:
         for name in ('UI_FONT', 'UI_FONT_BOLD', 'UI_FONT_SM', 'UI_FONT_SM_BOLD'):
             if hasattr(module, name):
-                setattr(module, name, getattr(spiro_gui, name))
+                setattr(module, name, getattr(spiro_base, name))
 
 
 def indicator_image(kind, state, background, size=16, gap=7):
@@ -320,7 +320,7 @@ def apply_sleek_theme(root):
     style.configure('TLabelframe.Label', foreground=HEADING)
     style.configure('TLabelframe', foreground=HEADING)
     # Rows fit the table font with a little air, whatever the display scaling.
-    linespace = tkfont.Font(root, font=spiro_gui.UI_FONT_SM).metrics('linespace')
+    linespace = tkfont.Font(root, font=spiro_base.UI_FONT_SM).metrics('linespace')
     style.configure('Treeview', background=PANEL, fieldbackground=PANEL, rowheight=linespace + 6,
                     bordercolor=PANEL_BORDER,
                     lightcolor=PANEL_BORDER, darkcolor=PANEL_BORDER)
@@ -329,9 +329,9 @@ def apply_sleek_theme(root):
     style.configure('TCombobox', arrowcolor=FG)
     style.configure('TSpinbox', arrowcolor=FG)
     # Number boxes, such as the frame number, keep a quiet border when hovered or typed in.
-    quiet = [('', spiro_gui.BORDER)]
+    quiet = [('', spiro_base.BORDER)]
     style.map('TSpinbox', bordercolor=quiet, lightcolor=quiet, darkcolor=quiet,
-              selectbackground=[('', spiro_gui.BG3)], selectforeground=[('', HEADING)])
+              selectbackground=[('', spiro_base.BG3)], selectforeground=[('', HEADING)])
     style.configure('TButton', padding=(12, 4))
     style.configure('Hint.TLabel', foreground=HINT)
     style.configure('Heading.TLabel', foreground=HEADING)

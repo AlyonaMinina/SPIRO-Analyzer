@@ -289,9 +289,6 @@ class DriftResult:
             return np.eye(3, dtype=np.float64)
         return self.warps[idx]
 
-    def max_translation(self) -> float:
-        return max((np.hypot(tx, ty) for tx, ty in zip(self.tx_full, self.ty_full)), default=0.0)
-
 
 def night_grayscale_bgr(image: np.ndarray) -> np.ndarray:
     """Make a neutral night image while retaining three channels for mixed stacks."""

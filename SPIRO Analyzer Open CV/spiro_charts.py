@@ -218,11 +218,6 @@ def _growth_tracks(rows, metric):
                         lambda row: (row.plate_id, row.group, row.seed_id))
 
 
-def _change_tracks(changes, metric):
-    return _seed_series(changes, lambda item: item[f'{metric}_change'], lambda item: item['hours_since_treatment'],
-                        lambda item: (item['plate_id'], item['group'], item['seed_id']))
-
-
 def _sample(times, values, gap, target, *, discrete=False):
     i = int(np.searchsorted(times, target))
     if discrete:
@@ -321,38 +316,6 @@ def growth_curve_statistics(rows):
                            mean=float(average) if n else None,
                            ci95_lower=float(lower) if n >= 2 else None,
                            ci95_upper=float(upper) if n >= 2 else None)
-
-
-def growth_figure(rows, metric, plate_id=None):
-    """Render one line per seed for a plate or group means with 95% confidence intervals."""
-    groups = sorted({row.group for row in rows})
-    palette = group_colors(groups)
-    tracks = _growth_tracks([r for r in rows if plate_id is None or r.plate_id == plate_id], metric)
-    title = f'{plate_id} · Individual seedlings' if plate_id else 'All groups · Mean and 95% CI (band for n ≥ 3)'
-    fig, ax = _figure(title, GROWTH_METRICS[metric], 'Hours since germination')
-    if plate_id is not None:
-        labeled = set()
-        for (_, group, _), (x, y, gap) in sorted(tracks.items()):
-            breaks = np.flatnonzero(np.diff(x) > gap) + 1
-            for xs, ys in zip(np.split(x, breaks), np.split(y, breaks)):
-                ax.plot(xs, ys, color=palette[group], alpha=0.8, lw=1.5, marker='.' if len(xs) == 1 else None,
-                        label=group if group not in labeled else None)
-                labeled.add(group)
-    elif tracks:
-        grid = _growth_grid(tracks)
-        for group in groups:
-            count, mean, low, high = _group_curve(tracks, group, grid)
-            if not np.isfinite(mean).any():
-                continue
-            ax.plot(grid, mean, marker='.' if np.isfinite(mean).sum() == 1 else None,
-                    color=palette[group], label=group, linewidth=2)
-            ax.fill_between(grid, low, high, where=count >= 3, color=palette[group], alpha=0.2)
-    if not ax.lines:
-        ax.text(.5, .5, 'No usable measurements', transform=ax.transAxes,
-                ha='center', color=_chart_foreground())
-    ax.set_ylim(bottom=0)
-    _legend(ax)
-    return fig
 
 
 def _compact_letters(names, rejected):
@@ -472,102 +435,3 @@ def endpoint_figure(stats, metric, time_key='hours_since_germination', labels=GR
         ax.axhline(0, color='#6a6a6a', linewidth=1)
     _legend(ax, title=time_label, ncol=min(8, max(1, len(hours))), loc='upper center', bbox_to_anchor=(.5, -.11))
     return fig
-
-
-# ── Growth change relative to a treatment frame ─────────────────────────
-CHANGE_LABELS = {metric: f'Change in {label[0].lower()}{label[1:]}' for metric, label in GROWTH_METRICS.items()}
-
-
-def growth_changes(rows, treatment_h):
-    """Express each seedling's measurements relative to its value at the treatment start.
-
-    treatment_h maps plate_id to the elapsed hours of that plate's treatment frame.
-    A missing value at the treatment frame is interpolated from neighbouring frames when
-    they are close enough in time; otherwise that seedling has no change for the metric.
-    """
-    rows = [row for row in rows if row.plate_id in treatment_h]
-
-    def relative(row):
-        return row.elapsed_h - treatment_h[row.plate_id]
-
-    baselines = {}
-    for metric in GROWTH_METRICS:
-        series = _seed_series(rows, lambda row: getattr(row, metric), relative,
-                              lambda row: (row.plate_id, row.seed_id))
-        for seed, (x, y, gap) in series.items():
-            baselines[metric, seed] = _sample(x, y, gap, 0.0)
-    output = []
-    for row in rows:
-        seed = (row.plate_id, row.seed_id)
-        item = dict(plate_id=row.plate_id, group=row.group, seed_id=row.seed_id, group_num=row.group_num,
-                    frame_idx=row.frame_idx, elapsed_h=row.elapsed_h, hours_since_treatment=relative(row),
-                    mode=row.mode)
-        for metric in GROWTH_METRICS:
-            value, base = getattr(row, metric), baselines.get((metric, seed))
-            change = value - base if value is not None and base is not None else None
-            item[metric] = value
-            item[f'{metric}_at_treatment'] = base
-            item[f'{metric}_change'] = change
-            item[f'{metric}_change_pct'] = 100 * change / base if change is not None and base else None
-        item.update(root_status=row.root_status, shoot_status=row.shoot_status, root_quality=row.root_quality)
-        output.append(item)
-    return output
-
-
-def change_figure(changes, metric, plate_id=None):
-    """Plot changes since treatment: one line per seedling for a plate, or group means with 95% CI."""
-    groups = sorted({item['group'] for item in changes})
-    palette = group_colors(groups)
-    tracks = _change_tracks([c for c in changes if plate_id is None or c['plate_id'] == plate_id], metric)
-    title = f'{plate_id} · Individual seedlings' if plate_id else 'All groups · Mean and 95% CI (band for n ≥ 3)'
-    fig, ax = _figure(title, CHANGE_LABELS[metric], 'Hours relative to treatment start')
-    ax.axhline(0, color='#5a5a5a', linewidth=1)
-    ax.axvline(0, color='#efa343', linewidth=1.3, alpha=.85)
-    ax.annotate('Treatment start', (0, 1), xycoords=('data', 'axes fraction'), xytext=(4, -4),
-                textcoords='offset points', va='top', color='#efa343', fontsize=9)
-    plotted = False
-    if plate_id is not None:
-        labeled = set()
-        for (_, group, _), (x, y, gap) in sorted(tracks.items()):
-            breaks = np.flatnonzero(np.diff(x) > gap) + 1
-            for xs, ys in zip(np.split(x, breaks), np.split(y, breaks)):
-                ax.plot(xs, ys, color=palette[group], alpha=0.8, lw=1.5, marker='.' if len(xs) == 1 else None,
-                        label=group if group not in labeled else None)
-                labeled.add(group)
-                plotted = True
-    elif tracks:
-        grid = _change_grid(tracks)
-        for group in groups:
-            count, mean, low, high = _group_curve(tracks, group, grid, floor=None)
-            if not np.isfinite(mean).any():
-                continue
-            ax.plot(grid, mean, marker='.' if np.isfinite(mean).sum() == 1 else None,
-                    color=palette[group], label=group, linewidth=2)
-            ax.fill_between(grid, low, high, where=count >= 3, color=palette[group], alpha=0.2)
-            plotted = True
-    if not plotted:
-        ax.text(.5, .5, 'No usable measurements', transform=ax.transAxes, ha='center', color=_chart_foreground())
-    _legend(ax)
-    return fig
-
-
-def change_curve_statistics(changes):
-    groups = sorted({item['group'] for item in changes})
-    for metric in GROWTH_METRICS:
-        tracks = _change_tracks(changes, metric)
-        if not tracks:
-            continue
-        grid = _change_grid(tracks)
-        for group in groups:
-            count, mean, low, high = _group_curve(tracks, group, grid, floor=None)
-            for hour, n, average, lower, upper in zip(grid, count, mean, low, high):
-                yield dict(metric=f'{metric}_change', group=group, hours_since_treatment=float(hour), n=int(n),
-                           mean=float(average) if n else None,
-                           ci95_lower=float(lower) if n >= 2 else None,
-                           ci95_upper=float(upper) if n >= 2 else None)
-
-
-def change_endpoint_statistics(changes):
-    """Changes at 24, 48, 72 and 96 h after treatment, compared between groups (Tukey HSD)."""
-    return _endpoint_statistics(lambda metric: _change_tracks(changes, metric),
-                                sorted({item['group'] for item in changes}), 'hours_since_treatment')

@@ -546,12 +546,6 @@ def _pack_root_candidate(region):
 
 
 def traced_root_pixels(candidate, overlay, sx, sy):
-    x, y, shape, packed = candidate
-    mask = np.unpackbits(packed, count=shape[0] * shape[1]).reshape(shape).astype(bool)
-    return _root_path_pixels((x, y, mask), overlay, sx, sy)
-
-
-def traced_root_pixels(candidate, overlay, sx, sy):
     """Recover the measured root footprint from a packed tracking candidate."""
     x, y, shape, packed = candidate
     mask = np.unpackbits(packed, count=shape[0] * shape[1]).reshape(shape).astype(bool)

@@ -9,7 +9,6 @@ experiments to the same name merges them.
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -341,10 +340,6 @@ def unique_names(sources):
         if seen[base] > 1:
             source.name = f'{base} ({seen[base]})'
     return sources
-
-
-def now_stamp():
-    return datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
 
 
 # ── combined analysis ────────────────────────────────────────────────────
