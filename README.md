@@ -188,7 +188,7 @@ Save combined results exports data, statistics, charts as PNG and PDF, and a sum
    cmd  and press Enter, as in step 2.
 2. Type this line and press Enter:
 
-       python spiro_gui_v2.py
+       python spiro_analyzer_openCV_v1.py
 
 3. The SPIRO Analyzer window opens after a few seconds.
    Keep the black window open while you work: closing it closes the program.
@@ -262,7 +262,7 @@ or the Microsoft Store opens when you type python<br>
 1. Open Terminal and point it at the folder, as in step 2, points 1-3.
 2. Type this line and press Return:
 
-       python3 spiro_gui_v2.py
+       python3 spiro_analyzer_openCV_v1.py
 
 3. The SPIRO Analyzer window opens after a few seconds.
    Keep Terminal open while you work: closing it closes the program.
