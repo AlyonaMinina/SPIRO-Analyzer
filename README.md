@@ -239,7 +239,7 @@ or the Microsoft Store opens when you type python<br>
 </details>
 
 <details>
-<summary> STEP 2. Install the packages SPIRO Analyzer needs (is needed only once) ( is need only once) </summary>
+<summary> STEP 2. Install the packages SPIRO Analyzer needs (is needed only once) </summary>
  <br>
  
 1. Open Terminal: Finder > Applications > Utilities > Terminal.
