@@ -2,8 +2,10 @@
   <img src="https://github.com/AlyonaMinina/SPIRO-Analyzer/blob/main/SPIRO%20Analyzer%20Open%20CV/spiro_preview.png?raw=true" width="64" align="center">
   SPIRO Analyzer
 </h1>
-A semi-automated software combining the previously separated ImageJ macro and R scripts of SPIRO assays into a single GUI that uses OpenCV.
 
+<br>
+A semi-automated software combining the previously separated ImageJ macro and R scripts of SPIRO assays into a single GUI that uses OpenCV.<br>
+<br>
 <details>
 <summary>Experiment setup </summary>
 
@@ -139,7 +141,6 @@ Save combined results exports data, statistics, charts as PNG and PDF, and a sum
 
 </details>
 
-<br>
 <br>
 <br>
 
