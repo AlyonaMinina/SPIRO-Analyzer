@@ -1,11 +1,13 @@
 """SPIRO Analyzer (OpenCV) v1. Start it with `python spiro_analyzer_openCV_v1.py`."""
 
-import csv
+import hashlib
 import json
 import math
+import re
 import sys
 import threading
 import tkinter as tk
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
@@ -15,17 +17,18 @@ import numpy as np
 import pandas as pd
 
 from spiro_assays_v2 import (GERMINATION, LATERAL_ROOT_COUNT, ROOT_LAYERS, ROOT_METRICS, ROOT_TOTAL_COMPONENTS,
-                            SELECTED_FRAME, SHOOT_CHLOROSIS, SHOOT_CHLOROSIS_BLUE,
-                            SHOOT_LAYERS, SHOOT_METRICS, assay_chart, assay_endpoints, assay_statistics, assay_tracks,
-                            load_growth_normalization, selected_system_total, track_identities)
-from spiro_charts import endpoint_figure, white_chart_exports
-from spiro_combine import (ASSAYS, NORMALIZATIONS, RECIPE_FORMAT, SETTINGS_FORMAT, SINCE_GERMINATION, Selection,
-                           combined_rows, default_colors, duration_message, duration_spans, durations_differ,
-                           endpoint_chart, experiment_folder, find_saves, germination_chart, germination_group_chart,
-                           germination_statistics, germination_time_chart, growth_chart, growth_endpoints,
-                           growth_group_chart, growth_metrics, growth_plate_coverage, growth_tracks, limit_to,
-                           load_source, saved_at,
-                           saved_settings, summary_text, unique_names, warnings as combine_warnings,
+                            SELECTED_FRAME, SHOOT_GREEN_RED, SHOOT_GREEN_BLUE,
+                            SHOOT_LAYERS, SHOOT_METRICS, assay_chart, assay_crossing_estimates, assay_endpoints,
+                            assay_statistics, assay_tracks, load_growth_normalization, metric_name,
+                            selected_system_total, track_identities)
+from spiro_charts import endpoint_figure, file_name, white_chart_exports
+from spiro_combine import (ASSAY_FOLDERS, ASSAYS, NORMALIZATIONS, PARAMETERS, RECIPE_FORMAT, SESSION_FOLDER, SETTINGS_FORMAT,
+                           SINCE_GERMINATION, STACKS_FOLDER, Selection, _save_assay, combined_rows, default_colors,
+                           duration_message, duration_spans, durations_differ, endpoint_chart, experiment_folder,
+                           find_saves, germination_chart, germination_group_chart, germination_statistics,
+                           germination_time_chart, growth_chart, growth_endpoints, growth_group_chart, growth_metrics,
+                           growth_plate_coverage, growth_tracks, latest_session, limit_to, load_source, saved_at,
+                           saved_file, saved_settings, stamped_saves, summary_text, unique_names, warnings as combine_warnings,
                            write_combined)
 from spiro_data import DISPLAY_SCALE, count_frames, load_display, load_full
 from spiro_drift import apply_warp, export_drift_stacks, night_grayscale_bgr, scale_warp
@@ -33,11 +36,13 @@ from PIL import Image, ImageFilter
 
 from spiro_growth import (GROWTH_SEGMENTATION_DEFAULTS, LOCAL_MEDIAN, ROLLING_BALL, ROOT_SEGMENTATION_DEFAULTS,
                           GrowthMeasurement, GrowthOverlay, _foreground, _length_in_cm, traced_root_pixels, track_growth)
-from spiro_growth_debug import write_growth_debug
+from spiro_growth_debug import growth_debug_steps, write_growth_debug
 from spiro_base import (ACCENT, BG, FG, GREEN, PANEL, SEED_TABLE_VIEW, UI_FONT, UI_FONT_BOLD,
                        UI_FONT_SM, YELLOW, RoundedButton, SpiroBase,
-                       _preview_geometry, _preview_zoom, cv2pil, piltk)
+                       _preview_geometry, _preview_zoom, cv2pil, piltk, playback_delay)
 from spiro_info import INFO_TOPICS
+import spiro_live
+from spiro_live import LIVE_CHART_VIEW, GrowthHost, LivePanel
 from spiro_seeds import (DEFAULT_PERIM_THRESH, DEFAULT_PERSIST_N, SEED_SEGMENTATION_DEFAULTS,
                          SEED_SEGMENTATION_LEGACY, GerminationResult, detect_seedlings_in_roi,
                          measure_seed_full)
@@ -109,9 +114,10 @@ def _full_resolution_view(full, display_shape, interior, scale, crop, size):
                           borderMode=cv2.BORDER_REPLICATE)
 
 
-def _write_debug_bundle(path, rows, plates, image_loader, scale):
+def _write_debug_bundle(path, rows, plates, image_loader, scale, progress=None):
+    """progress() is called growth_debug_steps(rows, plates) times, unless writing fails."""
     try:
-        write_growth_debug(path, rows, plates, image_loader, scale)
+        write_growth_debug(path, rows, plates, image_loader, scale, progress)
     except (OSError, ValueError, cv2.error) as error:
         path.unlink(missing_ok=True)
         path.with_name(f'{path.stem}_error.txt').write_text(str(error), encoding='utf-8')
@@ -464,7 +470,6 @@ class SegmentationSettings:
         self.vars, self.values, self.scales = {}, {}, {}
         self.background_mode = self.background_picker = None
         self.enabled = True
-        ttk.Style(parent).configure('Small.Sidebar.TLabel', font=UI_FONT_SM)
         if 'background_method' in defaults:
             self.background_mode = tk.StringVar(value=self.current['background_method'])
             ttk.Label(parent, text='Background method', style='Sidebar.TLabel').pack(anchor='w')
@@ -536,13 +541,14 @@ class SegmentationSettings:
 
     def set(self, values):
         """Show saved values without reporting a change."""
+        values = {**self.defaults, **(values if isinstance(values, dict) else {})}
         if self.background_mode is not None:
-            default = self.defaults['background_method']
-            method = values.get('background_method', default) if isinstance(values, dict) else default
-            self.current['background_method'] = method if method in (LOCAL_MEDIAN, ROLLING_BALL) else default
+            method = values['background_method']
+            self.current['background_method'] = (method if method in (LOCAL_MEDIAN, ROLLING_BALL)
+                                                  else self.defaults['background_method'])
             self.background_mode.set(self.current['background_method'])
         for key, (_, _, low, high, step, *_rest, text) in self.specs.items():
-            value = values.get(key, self.defaults[key]) if isinstance(values, dict) else self.defaults[key]
+            value = values[key]
             if not isinstance(value, (int, float)) or isinstance(value, bool) or not low <= value <= high:
                 value = self.defaults[key]
             value = int(value) if float(step).is_integer() else round(float(value), 2)
@@ -550,7 +556,7 @@ class SegmentationSettings:
             self.vars[key].set(value)
             self.values[key].configure(text=text(value))
         for key, variable in self.toggles.items():
-            value = values.get(key, self.defaults[key]) if isinstance(values, dict) else self.defaults[key]
+            value = values[key]
             self.current[key] = value if isinstance(value, bool) else self.defaults[key]
             variable.set(self.current[key])
         self.set_enabled(self.enabled)
@@ -610,7 +616,7 @@ class SystemAssay:
         sidebar = StepSidebar(pane)
         picker = sidebar.step('Select plate')
         self.plate = tk.StringVar()
-        self.plate_combo = app._plate_picker(picker, self.plate, self.switch)
+        self.plate_combo = app._plate_picker(picker, self.plate, self.plate_chosen)
         groups = sidebar.step('Select groups')
         self.group_editor = GroupEditor(app, groups, self.get_groups, self.set_groups,
                                         lambda: not self.inherited(), lambda: self.canvas, show=self.edit_groups)
@@ -686,20 +692,14 @@ class SystemAssay:
         self.playback = ttk.Frame(bar)
         self.playback.pack(side='left')
         self.frame_number = tk.StringVar(value='—')
-        self.frame_entry = ttk.Spinbox(self.playback, from_=1, to=1, increment=1, width=6,
-                                      textvariable=self.frame_number, command=self.jump_to_frame, state='disabled')
-        self.frame_entry.bind('<Return>', self.jump_to_frame)
-        self.frame_entry.bind('<KP_Enter>', self.jump_to_frame)
-        self.frame_entry.bind('<FocusOut>', self.jump_to_frame)
-        self.frame_entry.bind('<FocusIn>', self.pause_playback)
         self.play, self.slider, self.speed = app._build_playback(
-            self.playback, self.toggle_play, self.slide, frame_entry=self.frame_entry,
+            self.playback, self.toggle_play, self.slide, frame_number=self.frame_number,
             frame_width=150, speed_width=53)
         self.interior = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.playback, text='Plate interior only', variable=self.interior,
                         command=self.reset_zoom).pack(side='left', padx=5)
         self.view = tk.StringVar(value='Plate preview')
-        views = ('Plate preview', 'Measurements', 'Plate chart', 'All groups', '24 h bar chart')
+        views = ('Plate preview', 'Measurements', 'Plate chart', 'All groups', '24 h bar chart', LIVE_CHART_VIEW)
         self.view_combo = ttk.Combobox(bar, textvariable=self.view, width=18, state='readonly',
                                        values=views, font=UI_FONT)
         self.view_combo.pack(side='left', padx=6)
@@ -733,6 +733,8 @@ class SystemAssay:
         self.canvas.bind('<ButtonRelease-1>', self.release)
         for event in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
             self.canvas.bind(event, self.scroll)
+        # Shown in place of the canvas for the Live chart view.
+        self.live = LivePanel(preview, app, GrowthHost(self))
         self._build_measurement_review(preview)
 
     def _build_measurement_review(self, parent):
@@ -762,9 +764,11 @@ class SystemAssay:
         titles = {'total_root_length_cm': 'Total (cm)', 'root_length_cm': 'Primary (cm)',
                   'lateral_root_length_cm': 'Lateral (cm)', 'adventitious_root_length_cm': 'Adventitious (cm)',
                   LATERAL_ROOT_COUNT: 'Lateral count', 'shoot_area_um2': 'Shoot area (µm²)',
-                  SHOOT_CHLOROSIS: 'Chlorosis (G/R)', SHOOT_CHLOROSIS_BLUE: 'Chlorosis (G/B)'}
+                  SHOOT_GREEN_RED: 'Green/red', SHOOT_GREEN_BLUE: 'Green/blue'}
         columns.extend((metric, titles[metric], 125 if metric == 'adventitious_root_length_cm' else 100)
                        for metric in self.metrics)
+        if not self.is_shoot:
+            columns.append(('hidden_laterals', 'Hidden laterals', 115))
         columns.append(('quality', 'Tracking status', 190))
         self.review_table = table = ttk.Treeview(panel, columns=[key for key, _, _ in columns],
                                                   show='headings', selectmode='browse')
@@ -827,6 +831,7 @@ class SystemAssay:
         row, identity, status = self.review_rows[iid]
         components = self._included_components(self.pid)
         values = self._measurement_values(row, components)
+        estimates = self._crossing_values(row, components)
         manual, excluded = self._measurement_exclusions(self.pid, identity, components)
         included = 'all' not in manual
         number = getattr(self, '_review_numbers', {}).get(row.seed_id, row.group_num)
@@ -837,9 +842,17 @@ class SystemAssay:
         for metric, value in values.items():
             unconfirmed = flagged.get(metric)
             cell = f'{value:.5g}' if value is not None else '—'
-            if value is None and unconfirmed is not None:
+            if value is None and estimates.get(metric) is not None:
+                cell = f'{estimates[metric]:.5g} (est.)'
+            elif value is None and unconfirmed is not None:
                 cell = f'{unconfirmed:.5g} (flagged)'
+            if metric == LATERAL_ROOT_COUNT and row.visible_lateral_root_count is not None:
+                cell = f'{row.visible_lateral_root_count} (visible)'
             cells.append(f'{cell} ×' if metric in excluded else cell)
+        if not self.is_shoot:
+            hidden = row.hidden_lateral_root_count
+            cell = str(hidden) if hidden is not None else '—'
+            cells.append(f'{cell} ×' if LATERAL_ROOT_COUNT in excluded else cell)
         cells.append(status.replace('_', ' ').capitalize())
         self.review_table.item(iid, values=cells, tags=() if included else ('excluded',))
 
@@ -856,8 +869,12 @@ class SystemAssay:
             components = self._included_components(self.pid)
             manual, excluded = self._measurement_exclusions(self.pid, identity, components)
             restore = metric in manual
+            value = self._measurement_values(row, components)[metric]
+            estimate = self._crossing_values(row, components).get(metric)
+            visible_count = (metric == LATERAL_ROOT_COUNT and
+                             (row.visible_lateral_root_count is not None or row.hidden_lateral_root_count is not None))
             enabled = ('all' not in manual and (restore or (metric not in excluded
-                       and self._measurement_values(row, components)[metric] is not None)))
+                       and (value is not None or estimate is not None or visible_count))))
         self.review_value.configure(text='Include value' if restore else 'Exclude value',
                                     state='normal' if enabled and not self.app.inputs_locked() else 'disabled')
 
@@ -902,7 +919,7 @@ class SystemAssay:
             del plate[identity]
         if not plate:
             del self.exclusions[self.pid]
-        self._chart = None
+        self._data_changed()
         self._draw_measurement_row(iid)
         self._review_buttons()
         self.app._autosave_soon()
@@ -924,8 +941,7 @@ class SystemAssay:
         return self.plate.get()
 
     def frames(self, pid=None):
-        plate = self.app.experiment.plates.get(pid or self.pid) if self.app.experiment else None
-        return plate.frames if plate else []
+        return self.app._plate_frames(pid or self.pid)
 
     def inherited(self, pid=None):
         return bool(self.app.plate_germ.get(pid or self.pid))
@@ -1027,14 +1043,30 @@ class SystemAssay:
             variable.set(component in included)
         self._updating = False
         self.frame_idx = 0
-        self.slider.configure(to=max(0, len(frames)-1))
+        self.slider.configure(from_=0, to=max(0, len(frames)-1))
         self.slider.set(0)
-        self.frame_entry.configure(to=max(1, len(frames)), state='normal' if frames else 'disabled')
         self.frame_number.set('1' if frames else '—')
         self.group_editor.refresh()
         self.update_state()
         self.reset_zoom()
         self.refresh_progress()
+
+    def plate_chosen(self):
+        """The user picked a plate: show its plate preview. A plate without groups is offered the groups of the
+        first plate that has some."""
+        if self.view.get() != 'Plate preview':
+            self.view.set('Plate preview')
+            self.view_changed()
+        self.switch()
+        pid = self.pid
+        if not pid or self.inherited(pid) or self.get_groups(pid) or self.app.inputs_locked():
+            return
+        candidates = [*self.groups, *(other for other in self.app.plate_rois if other not in self.groups)]
+        source = next((other for other in candidates if other != pid and self.get_groups(other)), None)
+        rois = source and self.app._ask_copied_groups(pid, source, self.get_groups(source))
+        if rois and self.pid == pid:
+            self.set_groups(rois)
+            self.group_editor.refresh()
 
     def _time_settings(self, pid):
         default = self.app.growth_normalization_default
@@ -1100,7 +1132,7 @@ class SystemAssay:
             return
         selected = tuple(component for component, variable in self.total_checks.items() if variable.get())
         self.total_selections[self.pid] = selected
-        self._chart = None
+        self._data_changed()
         self.metric.set(self.metrics[self.total_metric])
         self.render()
         self.app._autosave_session()
@@ -1112,7 +1144,7 @@ class SystemAssay:
         self.ranges[self.pid] = (self.first.get(), self.last.get(), self.subset.get())
         if not self.is_shoot:
             self.trial = None
-        self._chart = None
+        self._data_changed()
         self.update_state()
         self.refresh_progress()
         self.render()
@@ -1297,7 +1329,7 @@ class SystemAssay:
 
     def segmentation_changed(self):
         self.trial = None
-        self._chart = None
+        self._data_changed()
         self.update_state()
         self.refresh_progress()
         self.render()
@@ -1340,7 +1372,7 @@ class SystemAssay:
 
     def _normalization_changed(self):
         for system in self.app.systems.values():
-            system._chart = None
+            system._data_changed()
             system._show_normalization()
             system.update_state()
         self.render()
@@ -1440,23 +1472,9 @@ class SystemAssay:
         self.frame_idx = int(float(frame))
         self.render()
 
-    def pause_playback(self, _event=None):
+    def pause_playback(self):
         self.playing = False
         self.play.configure(text='▶')
-
-    def jump_to_frame(self, _event=None):
-        frames = self.frames()
-        if not frames:
-            return
-        try:
-            index = min(len(frames) - 1, max(0, int(self.frame_number.get()) - 1))
-        except ValueError:
-            index = self.frame_idx
-        self.frame_number.set(str(index + 1))
-        if index != self.frame_idx:
-            self.pause_playback()
-            self.slider.set(index)
-            self.slide(index)
 
     def toggle_play(self):
         self.playing = not self.playing
@@ -1466,26 +1484,33 @@ class SystemAssay:
 
     def tick(self):
         if self.playing and self.frames():
-            self.frame_idx = (self.frame_idx + 1) % len(self.frames())
+            # Loop within the slider's range, which the live chart can limit to the analysed frames.
+            first, last = int(self.slider.from_), min(len(self.frames()) - 1, int(self.slider.to))
+            self.frame_idx = self.frame_idx + 1 if first <= self.frame_idx < last else first
             self.slider.set(self.frame_idx)
             self.render()
-            self.app.after(max(50, 1100-self.speed.get()*100), self.tick)
+            self.app.after(playback_delay(self.speed.get()), self.tick)
 
     def view_changed(self, _event=None):
         view = self.view.get()
-        if view == 'Measurements':
-            self.canvas.pack_forget()
-            self.review_panel.pack(fill='both', expand=True)
-        else:
-            self.review_panel.pack_forget()
-            self.canvas.pack(fill='both', expand=True)
-        if view == 'Plate preview':
+        live = view == LIVE_CHART_VIEW
+        if not live:
+            self.live.leave()
+        for widget in (self.legend, self.canvas, self.live, self.review_panel):
+            widget.pack_forget()
+        if view in ('Plate preview', LIVE_CHART_VIEW):
+            # The frame player and the mask layers drive the live chart too.
+            self.legend.pack(anchor='center', pady=4)
+        content = self.review_panel if view == 'Measurements' else self.live if live else self.canvas
+        content.pack(fill='both', expand=True)
+        if view in ('Plate preview', LIVE_CHART_VIEW):
             self.metric_combo.pack_forget()
             self.playback.pack(side='left', before=self.view_combo)
-            self.legend.pack(before=self.canvas, anchor='center', pady=4)
+            if live:
+                self.hint.set('Play or move the frame slider · Click the chart to open that frame')
+                self.live.invalidate()
         else:
-            self.playing = False
-            self.play.configure(text='▶')
+            self.pause_playback()
             self.playback.pack_forget()
             self.legend.pack_forget()
             if view == 'Measurements':
@@ -1508,9 +1533,11 @@ class SystemAssay:
         if not frames or self.app._loading_experiment:
             return
         frame = frames[min(len(frames)-1, self.frame_idx)]
-        self.frame_number.set(str(frame.frame_idx+1))
         self.frame_text.set(f'Frame {frame.frame_idx+1}/{len(frames)} · {frame.datetime:%Y-%m-%d %H:%M} '
                             f'[{frame.mode}] · {frame.elapsed_h:.1f} h')
+        if kind == LIVE_CHART_VIEW:
+            self.live.render()
+            return
         if kind != 'Plate preview':
             mode, _ = self._time_settings(self.pid)
             key = (kind, self.pid, self.metric.get(), mode)
@@ -1534,7 +1561,8 @@ class SystemAssay:
                 else:
                     plate = kind == 'Plate chart'
                     chart = assay_chart(tracks, self.metrics[metric], mode, self.pid if plate else None, groups,
-                                        scope, metric=metric, identities=track_identities(data) if plate else None)
+                                        scope, metric=metric, identities=track_identities(data) if plate else None,
+                                        estimates=assay_crossing_estimates(data, metric) if plate else None)
                 self._chart = key, self.app._raster_chart(chart)
             self.app._draw_chart_canvas(self.canvas, self._chart[1], '')
             return
@@ -1640,10 +1668,9 @@ class SystemAssay:
         self.inherited_group_edits.clear()
         self.segmentation.set(self.segmentation.defaults)
         self.trial = None
-        self._chart = None
+        self._data_changed()
         self.plate.set('')
-        self.playing = False
-        self.play.configure(text='▶')
+        self.pause_playback()
         self.group_editor.edit.set(True)
         self.status.set('')
         self.saving.finish()
@@ -1658,15 +1685,14 @@ class SystemAssay:
                 'measurement_exclusions': {pid: [[*identity, sorted(metrics)] for identity, metrics in rows.items()]
                                            for pid, rows in self.exclusions.items()},
                 'segmentation': dict(self.segmentation.current),
-                'groups':{pid: self.app._copy_rois(rois)
-                                                       for pid, rois in self.groups.items()},
+                'groups': {pid: self.app._copy_rois(rois) for pid, rois in self.groups.items()},
                 'anchors': {pid: [dict(s) for s in seeds] for pid, seeds in self.anchors.items()}}
 
     def restore(self, setup, plates):
         if not isinstance(setup, dict):
             return
         self.segmentation.set(setup.get('segmentation'))
-        self.ranges.update(self.app._saved_frame_ranges(setup.get('ranges'), plates))
+        self.app._restore_frame_ranges(self.ranges, setup.get('ranges'), plates)
         self.inherited_group_edits.update(pid for pid in setup.get('inherited_group_edits', [])
                                           if pid in plates)
         selections = setup.get('total_selections', {})
@@ -1701,6 +1727,13 @@ class SystemAssay:
                         if accepted:
                             self.exclusions.setdefault(pid, {})[(name, seed, x, y)] = accepted
 
+    def _data_changed(self):
+        """Results, groups, exclusions or time settings changed: every chart is drawn again when next shown."""
+        self._chart = None
+        live = getattr(self, 'live', None)      # not made yet while the tab is being built
+        if live is not None:
+            live.invalidate()
+
     def invalidate(self, plates=None):
         for pid in list(self.results) if plates is None else plates:
             self.results.pop(pid, None)
@@ -1708,7 +1741,7 @@ class SystemAssay:
             self.trial = None
         if self.view.get() == 'Measurements':
             self._refresh_measurements()
-        self._chart = None
+        self._data_changed()
         self.refresh_progress()
 
     def current(self, pid):
@@ -1741,7 +1774,7 @@ class SystemAssay:
             messagebox.showinfo('Select groups', 'Draw at least one group in the plate preview.', parent=app)
             return
         try:
-            frames = app._frames_in_range(pid, self.ranges)
+            frames = app._frames_in_range(pid, self.ranges, keep=True)
         except ValueError as error:
             messagebox.showwarning('Frame range', str(error), parent=app)
             return
@@ -1807,7 +1840,7 @@ class SystemAssay:
                 return
             self.results[pid] = result
             self._review_key = None
-            self._chart = None
+            self._data_changed()
             self.update_state()
             self.refresh_progress()
             self.slide(result['rows'][0].frame_idx)
@@ -1860,6 +1893,16 @@ class SystemAssay:
         if components != tuple(self.total_components):
             values[self.total_metric] = selected_system_total(values, components)
         return values
+
+    def _crossing_values(self, row, components):
+        if self.is_shoot:
+            return {}
+        estimates = {metric: getattr(row, f'estimated_{metric}') for metric in self.total_components}
+        combined = {metric: getattr(row, metric) if getattr(row, metric) is not None else value
+                    for metric, value in estimates.items()}
+        estimates[self.total_metric] = (selected_system_total(combined, components)
+                                        if any(estimates[metric] is not None for metric in components) else None)
+        return estimates
 
     def _measurement_exclusions(self, pid, identity, components):
         manual = self.exclusions.get(pid, {}).get(identity, set())
@@ -1923,7 +1966,14 @@ class SystemAssay:
                                   root_status=row.root_status, root_quality=row.root_quality,
                                   unconfirmed_primary_cm=row.unconfirmed_primary_cm,
                                   unconfirmed_lateral_cm=row.unconfirmed_lateral_cm,
-                                  unconfirmed_adventitious_cm=row.unconfirmed_adventitious_cm)
+                                  unconfirmed_adventitious_cm=row.unconfirmed_adventitious_cm,
+                                  root_overlap=row.root_overlap,
+                                  visible_lateral_root_count=None if LATERAL_ROOT_COUNT in excluded
+                                  else row.visible_lateral_root_count,
+                                  hidden_lateral_root_count=None if LATERAL_ROOT_COUNT in excluded
+                                  else row.hidden_lateral_root_count)
+                    record.update({f'estimated_{metric}': None if metric in excluded else value
+                                   for metric, value in self._crossing_values(row, selected).items()})
                 records.append(record)
         return records
 
@@ -1931,73 +1981,87 @@ class SystemAssay:
         if self.app._system_job is not None:
             return
         self.time_changed()
-        by_frame = self.records(SELECTED_FRAME)
-        if not by_frame:
+        valid = {pid: result for pid, result in self.results.items() if self.current(pid)}
+        # Only the time references the plates use; with plates on different ones, every plate is saved under each.
+        chosen = {self._time_settings(pid)[0] for pid in valid}
+        aligned = {}
+        for mode, suffix in ((SELECTED_FRAME, 'since_selected_frame'), (GERMINATION, 'since_germination')):
+            if mode in chosen:
+                records = [r for r in self.records(mode) if mode == SELECTED_FRAME
+                           or r['hours_from_reference'] is not None]
+                if records:
+                    aligned[mode] = suffix, records
+        if not aligned:
             return
-        by_germination = [r for r in self.records(GERMINATION) if r['hours_from_reference'] is not None]
         app = self.app
         snapshot = app._collect_session_data()
         debug = self.save_masks.get()
         scale = app.px_per_cm
-        valid = {pid: result for pid, result in self.results.items() if self.current(pid)}
         plates = {pid: (app.experiment.plates[pid].frames, app._analysis_drift(pid), result['overlays'])
                   for pid, result in valid.items()}
         slug = 'shoot' if self.is_shoot else 'root'
 
+        raw_rows = [row for result in valid.values() for row in result['rows']] if debug else []
+
         def write(out, report):
-            # One step for the session, one per metric and normalization, and
-            # one for the optional debug bundle.
-            total = 1 + len(self.metrics) * (2 if by_germination else 1) + (1 if debug else 0)
+            # One step for the session, one per metric and time reference, and one per frame of the optional
+            # masks, which take far longer than the rest.
+            total = (1 + len(self.metrics) * len(aligned)
+                     + (growth_debug_steps(raw_rows, plates) if debug else 0))
             done = 0
 
             def tick():
                 nonlocal done
                 done += 1
-                report(done, total)
+                report(min(done, total), total)
 
-            app._write_session(out/'session.json', snapshot)
+            app._write_session(out/PARAMETERS/'session.json', snapshot)
             tick()
-            self._write_aligned_results(out, slug, SELECTED_FRAME, 'since_selected_frame', by_frame, tick)
-            if by_germination:
-                self._write_aligned_results(out, slug, GERMINATION, 'since_germination', by_germination, tick)
+            for mode, (suffix, records) in aligned.items():
+                self._write_aligned_results(out, slug, mode, suffix, records, tick)
             if debug:
-                bundle = out/f'{slug}_masks.zip'
-                raw_rows = [row for result in valid.values() for row in result['rows']]
-                _write_debug_bundle(bundle, raw_rows, plates, app._analysis_image, scale)
-                tick()
+                _write_debug_bundle(out/PARAMETERS/f'{slug}_masks.zip', raw_rows, plates, app._analysis_image,
+                                    scale, tick)
 
-        app._save_assay_snapshot(self.name, write, progress=True, processed_plates=frozenset(valid))
+        fingerprints = {pid: app._fingerprint({mode: [r for r in records if r['plate_id'] == pid]
+                                               for mode, (_, records) in aligned.items()})
+                        for pid in valid}
+        settings = {**app._assay_settings(self.name), 'px_per_cm': scale, 'masks_saved': debug}
+        app._save_assay_snapshot(self.name, write, fingerprints, progress=True, settings=settings)
 
     @white_chart_exports()
     def _write_aligned_results(self, out, slug, mode, suffix, records, tick=None):
+        """Write one time reference's CSVs and charts into its own folder of the save, named after mode."""
+        out = out / mode
+        out.mkdir(exist_ok=True)
         groups = {r['group'] for r in records}
-        plate_scopes = {r['plate_id']: r['total_components'] for r in records}
         total_cohorts = {}
         for row in records:
             total_cohorts.setdefault(row['total_components'], []).append(row)
-        self.app._write_rows(out/f'{slug}_measurements_{suffix}.csv', records)
+        self.app._write_rows(out/f'{slug}_measurements_{suffix}.csv', _named_groups(records))
         all_curves, all_endpoints = [], []
         for metric, label in self.metrics.items():
             tracks = assay_tracks(records, metric)
-            is_total = metric == self.total_metric
-            for pid, scope in sorted(plate_scopes.items()):
-                chart = assay_chart(tracks, label, mode, pid, groups, scope if is_total else '', metric=metric)
-                chart.savefig(out/f'{pid}_{metric}_{suffix}.png')
-
-            cohorts = sorted(total_cohorts.items()) if is_total else [('', records)]
+            # Totals summed from different root parts are kept apart.
+            cohorts = sorted(total_cohorts.items()) if metric == self.total_metric else [('', records)]
             for index, (scope, cohort) in enumerate(cohorts, 1):
-                group_tracks = assay_tracks(cohort, metric) if len(cohorts) > 1 else tracks
-                metric_name = f'{metric}_selection_{index}' if len(cohorts) > 1 else metric
-                chart = assay_chart(group_tracks, label, mode, groups=groups, scope=scope, metric=metric)
-                chart.savefig(out/f'all_groups_{metric_name}_{suffix}.png')
+                cohort_tracks = assay_tracks(cohort, metric) if len(cohorts) > 1 else tracks
+                name = metric_name(label) + (f' (selection {index})' if len(cohorts) > 1 else '')
+                chart = assay_chart(cohort_tracks, label, mode, groups=groups, scope=scope, metric=metric)
+                chart.savefig(out/f'{file_name(name)} for all groups.png')
+                estimates = assay_crossing_estimates(cohort, metric)
                 cohort_groups = {r['group'] for r in cohort}
-                curves, endpoints = assay_statistics(group_tracks, metric, cohort_groups)
+                for group in sorted(cohort_groups):
+                    chart = assay_chart(cohort_tracks, label, mode, groups=groups, scope=scope, metric=metric,
+                                        estimates=estimates, group=group)
+                    chart.savefig(out/f'{file_name(name)} for group {file_name(group)}.png')
+                curves, endpoints = assay_statistics(cohort_tracks, metric, cohort_groups)
                 all_curves.extend(dict(row, total_components=scope) for row in curves)
                 all_endpoints.extend(dict(row, total_components=scope) for row in endpoints)
                 if endpoints:
                     chart = endpoint_figure(endpoints, metric, 'hours_from_reference', self.metrics,
                                             f'Hours {mode.lower()}', scope=scope)
-                    chart.savefig(out/f'endpoints_{metric_name}_{suffix}.png')
+                    chart.savefig(out/f'{file_name(name)} at 24-hour intervals.png')
             if tick is not None:
                 tick()
         if LATERAL_ROOT_COUNT in self.metrics:
@@ -2005,7 +2069,12 @@ class SystemAssay:
                 row.setdefault('total_lateral_roots', None)
         for rows, name in ((all_curves, 'curve_statistics'), (all_endpoints, 'endpoint_statistics')):
             if rows:
-                self.app._write_rows(out/f'{slug}_{name}_{suffix}.csv', rows)
+                self.app._write_rows(out/f'{slug}_{name}_{suffix}.csv', _named_groups(rows))
+
+
+def _named_groups(rows):
+    """rows for a CSV, with the group column called group_name as in the germination files."""
+    return [{('group_name' if key == 'group' else key): value for key, value in row.items()} for row in rows]
 
 
 class CombinedTab:
@@ -2086,7 +2155,7 @@ class CombinedTab:
                                          command=self.save)
         self.save_button.pack(fill='x')
         ttk.Label(step, text='Saved into a new “Combined …” folder: charts as PNG and PDF, the combined data, '
-                             'statistics with Tukey HSD letters, a summary and a recipe.',
+                             'statistics with comparison letters, a summary and a recipe.',
                   style='Small.Sidebar.TLabel', wraplength=265).pack(anchor='w', pady=(6, 0))
         ttk.Button(step, text='Load recipe…', command=self.load_recipe).pack(anchor='w', pady=(8, 0))
         ttk.Label(step, text='A recipe repeats a saved combination: experiments, results, names, exclusions, '
@@ -2195,9 +2264,9 @@ class CombinedTab:
             self.status.set(f'{folder.name} is already in the list.')
             return
         self.folders.append(folder)
-        if Path(chosen) != folder and Path(chosen).parent.name == 'results':
+        assay = _save_assay(chosen)
+        if assay is not None:
             # A specific saved results folder was picked: use it for its assay.
-            assay = next(key for key, name in ASSAYS.items() if Path(chosen).name.startswith(name + ' '))
             self.chosen[(folder, assay)] = Path(chosen)
         self.load()
 
@@ -2265,6 +2334,14 @@ class CombinedTab:
             source.folder = folder
             self.sources.append(source)
         unique_names(self.sources)
+        if assay != 'germination' and self.sources:
+            # Saves keep only the time reference chosen in the root or shoot tab: follow it when the
+            # current one is in none of them.
+            current = self.normalization.get()
+            other = next(key for key in NORMALIZATIONS if key != current)
+            if (not any(current in source.measurements for source in self.sources)
+                    and any(other in source.measurements for source in self.sources)):
+                self.normalization.set(other)
         self.selection = Selection(self.sources)
         for key, row in self.selection.rows.items():
             if key in previous:
@@ -2414,7 +2491,7 @@ class CombinedTab:
         else:
             built['metrics'] = growth_metrics(rows, ROOT_METRICS if assay == 'root' else SHOOT_METRICS)
             built['experiment_of'] = dict(zip(rows['plate_id'], rows['experiment']))
-            views = ('All groups', 'Each group by experiment', '24 h comparisons')
+            views = ('All groups', 'Each group by experiment', '24 h bar chart')
         self.built, self._charts = built, {}
         self.view_combo.configure(values=views)
         if self.view.get() not in views:
@@ -2475,9 +2552,9 @@ class CombinedTab:
         if view == 'Each group by experiment':
             return growth_group_chart(self.tracks(metric), group, label, xlabel, built['experiment_of'],
                                       built['experiments'], metric=metric)
-        if view == '24 h comparisons':
+        if view == '24 h bar chart':
             return endpoint_chart(self.endpoints(metric), metric, built['metrics'], xlabel, order, built['plates'])
-        return growth_chart(self.tracks(metric), label, xlabel, order, colors, metric=metric)
+        return growth_chart(self.tracks(metric), label, built['normalization'], order, colors, metric=metric)
 
     # ── saving and recipes ───────────────────────────────────────────────
 
@@ -2671,11 +2748,11 @@ class SpiroApp(SpiroBase):
 
     def __init__(self):
         # The base window reads the palette, fonts and button class while it builds, so swap them first.
-        use_palette(sys.modules[__name__], spiro_style)
+        use_palette(sys.modules[__name__], spiro_style, spiro_live)
         super().__init__()
 
     def _build_ui(self):
-        share_fonts(sys.modules[__name__], spiro_style)
+        share_fonts(sys.modules[__name__], spiro_style, spiro_live)
         apply_sleek_theme(self)
         self._set_icon()
         self.title('SPIRO Analyzer')
@@ -2743,6 +2820,19 @@ class SpiroApp(SpiroBase):
         article.tag_configure('paragraph', spacing2=4, spacing3=15)
         article.bind('<Configure>', lambda event: article.tag_configure(
             'paragraph', rmargin=max(0, event.width - 850)))
+        # Web addresses in the text open in the browser.
+        article.tag_configure('link', foreground=ACCENT, underline=True)
+        article.tag_bind('link', '<Enter>', lambda _e: article.configure(cursor='hand2'))
+        article.tag_bind('link', '<Leave>', lambda _e: article.configure(cursor=''))
+        links = {}
+
+        def open_link(event):
+            index = article.index(f'@{event.x},{event.y}')
+            url = next((links[tag] for tag in article.tag_names(index) if tag in links), None)
+            if url:
+                webbrowser.open(url)
+
+        article.tag_bind('link', '<Button-1>', open_link)
 
         def show_topic(_event=None):
             selection = menu.selection()
@@ -2751,10 +2841,20 @@ class SpiroApp(SpiroBase):
             topic = selection[0]
             article.configure(state='normal')
             article.delete('1.0', 'end')
+            if links:
+                article.tag_delete(*links)
+                links.clear()
             article.insert('end', f'{topic}\n', 'title')
             for heading, paragraph in INFO_TOPICS[topic]:
                 article.insert('end', f'{heading}\n', 'heading')
-                article.insert('end', f'{paragraph}\n', 'paragraph')
+                for index, part in enumerate(re.split(r'(https?://[^\s,;]+[^\s,;.)])', paragraph)):
+                    if index % 2:
+                        tag = f'link{len(links)}'
+                        links[tag] = part
+                        article.insert('end', part, ('paragraph', 'link', tag))
+                    else:
+                        article.insert('end', part, 'paragraph')
+                article.insert('end', '\n', 'paragraph')
             article.configure(state='disabled')
             article.yview_moveto(0)
 
@@ -2856,8 +2956,6 @@ class SpiroApp(SpiroBase):
                                                style='Panel.TCheckbutton')
         self._use_drift_btn.pack(anchor='w')
         self._save_edits_step = save = sidebar.step('Save the edits')
-        # The inherited drift runner only registers frames. TIFF export is explicit in v2.
-        self._save_drift_tiff = tk.BooleanVar(value=False)
         self._export_corrected_stacks = tk.BooleanVar(value=False)
         self._save_drift_tiff_btn = ttk.Checkbutton(save, text='Save drift-corrected TIFF stacks',
                                                     variable=self._export_corrected_stacks,
@@ -3248,8 +3346,18 @@ class SpiroApp(SpiroBase):
             if self._crop_roi() is not None:
                 crop_rois = {pid: self._crop_roi() for pid, _, _ in plates}
         snapshot = self._collect_session_data()
-        destination = self._results_dir()
-        session_path = destination / 'drift-correction-session.json'
+        folder = self._analysis_dir() / STACKS_FOLDER
+        saved = [pid for pid, _, _ in plates] if save_stacks else sorted(snapshot.get('drift_results', {}))
+        fingerprints = {pid: self._fingerprint(snapshot.get('drift_results', {}).get(pid),
+                                               snapshot.get('drift_references', {}).get(pid)) for pid in saved}
+        settings = {'stacks_saved': save_stacks, 'night_greyscale': grayscale, 'crop': crop_rois,
+                    'px_per_cm': scale if save_stacks else None,
+                    'processed_plates': sorted(fingerprints), 'plate_fingerprints': fingerprints}
+        replacement = self._superseded_save(folder, settings)
+        try:
+            coverage = growth_plate_coverage(fingerprints, len(exp.plates)) if fingerprints else ''
+        except ValueError:      # plate folders not named plate1, plate2, …
+            coverage = ''
         missing = {pid for pid, plate in exp.plates.items() if plate.frames} - {pid for pid, _, _ in plates}
         job = self._setup_save_job = object()
         self._end_crop_drag()
@@ -3262,7 +3370,7 @@ class SpiroApp(SpiroBase):
             if self._setup_save_job is job:
                 self._setup_save.update(completed, total)
 
-        def finish(session_saved, errors):
+        def finish(session_saved, errors, name=''):
             if self._setup_save_job is not job:
                 return
             self._setup_save_job = None
@@ -3272,28 +3380,29 @@ class SpiroApp(SpiroBase):
                                         'Saving failed')
                 messagebox.showwarning('Save the edits', '\n'.join(errors), parent=self)
             else:
-                self._setup_save.finish(f'Results saved in {destination.name}')
+                self._setup_save.finish(f'Results saved in {folder.name}/{name}')
             if save_stacks and missing:
                 self._drift_notice.set(f'No registered stack for {", ".join(sorted(missing))}.')
             if session_saved:
                 self._autosave_session()
 
         def worker():
+            errors = []
             try:
-                destination.mkdir(parents=True, exist_ok=True)
-                self._write_session(session_path, snapshot)
+                with self._assay_output(folder, replacement, coverage) as (stage, out):
+                    (stage / 'settings.json').write_text(json.dumps(settings, indent=2), encoding='utf-8')
+                    self._write_session(stage / 'drift-correction-session.json', snapshot)
+                    if plates:
+                        try:
+                            _, errors = export_drift_stacks(
+                                stage, plates, lambda *args: self.after(0, update, *args),
+                                px_per_cm=scale, grayscale_night=grayscale, crop_rois=crop_rois)
+                        except Exception as error:
+                            errors = [str(error)]
             except Exception as error:
                 self.after(0, finish, False, [str(error)])
                 return
-            errors = []
-            if plates:
-                try:
-                    _, errors = export_drift_stacks(
-                        destination, plates, lambda *args: self.after(0, update, *args),
-                        px_per_cm=scale, grayscale_night=grayscale, crop_rois=crop_rois)
-                except Exception as error:
-                    errors = [str(error)]
-            self.after(0, finish, True, errors)
+            self.after(0, finish, True, errors, out.name)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -3306,8 +3415,6 @@ class SpiroApp(SpiroBase):
         ttk.Label(footer, textvariable=self._seed_finfo, font=UI_FONT_SM).pack(side='left')
         ttk.Label(footer, textvariable=self._seed_action_status, font=UI_FONT_SM).pack(side='left', padx=8)
         self._germ_save = SaveIndicator(footer)
-        # The original app resets this text directly.
-        self._germ_save_info = self._germ_save.text
 
         pane = ttk.PanedWindow(tab, orient='horizontal')
         pane.pack(fill='both', expand=True, padx=4, pady=4)
@@ -3316,7 +3423,7 @@ class SpiroApp(SpiroBase):
         sidebar = StepSidebar(pane)
         self._seed_plate_var = tk.StringVar()
         self._seed_plate_combo = self._plate_picker(
-            sidebar.step('Select plate'), self._seed_plate_var, self._seed_switch_plate)
+            sidebar.step('Select plate'), self._seed_plate_var, self._seed_plate_chosen)
 
         groups = sidebar.step('Select groups')
         self.germ_groups = GroupEditor(
@@ -3366,10 +3473,6 @@ class SpiroApp(SpiroBase):
                         style='Panel.TCheckbutton', command=self._export_current_germ_masks).pack(
             anchor='w', pady=(5, 0))
         self._build_germination_preview(pane)
-        # The original session importer prepares its old group picker before
-        # opening Germination; point it at the plate list already in this tab.
-        self._roi_plate_combo = self._seed_plate_combo
-        self._roi_plate_var = tk.StringVar()
 
     def _build_germination_preview(self, pane):
         viewer = ttk.Frame(pane, padding=(8, 4))
@@ -3391,7 +3494,7 @@ class SpiroApp(SpiroBase):
         self._seed_show_label = ttk.Label(bar, text='Show')
         self._seed_show_label.pack(side='left', padx=(8, 4))
         self._germ_view = tk.StringVar(value='Plate preview')
-        ttk.Combobox(bar, values=('Plate preview', 'Plate chart', 'All groups', SEED_TABLE_VIEW),
+        ttk.Combobox(bar, values=('Plate preview', 'Plate chart', 'All groups', LIVE_CHART_VIEW, SEED_TABLE_VIEW),
                      textvariable=self._germ_view, state='readonly', width=14, font=UI_FONT).pack(side='left')
 
         self._germ_mask_bar = ttk.Frame(viewer)
@@ -3427,6 +3530,8 @@ class SpiroApp(SpiroBase):
         self._germ_chart = tk.Canvas(body, bg=BG, highlightthickness=0)
         self._germ_chart.grid(row=0, column=0, sticky='nsew')
         self._germ_chart.bind('<Configure>', lambda _event: self._draw_germ_chart())
+        self._live = LivePanel(body, self)
+        self._live.grid(row=0, column=0, sticky='nsew')
         self._seed_viewer = tk.Canvas(body, bg=BG, highlightthickness=0)
         self._seed_viewer.grid(row=0, column=0, sticky='nsew')
         self._seed_viewer.bind('<Configure>', lambda _event: self._seed_render())
@@ -3438,9 +3543,6 @@ class SpiroApp(SpiroBase):
             self._seed_viewer.bind(event, self._seed_scroll)
         self._seed_zoom, self._seed_pan = 1.0, (0.0, 0.0)
         self._germ_view.trace_add('write', lambda *_: self._germ_view_changed())
-
-    def _roi_switch_plate(self):
-        pass
 
     def _save_germ_groups(self, rois):
         pid = self._seed_plate_var.get()
@@ -3599,8 +3701,7 @@ class SpiroApp(SpiroBase):
         except (AttributeError, OSError):
             pass
 
-    def _build_playback(self, row, toggle, slide, *, frame_number=None, frame_entry=None,
-                        frame_width=210, speed_width=65):
+    def _build_playback(self, row, toggle, slide, *, frame_number=None, frame_width=210, speed_width=65):
         """Play button, then the frame and speed controls in two separate rounded groups.
 
         Every frame slider gets a box for typing a frame number or stepping one frame at a time.
@@ -3612,11 +3713,7 @@ class SpiroApp(SpiroBase):
         ttk.Label(frames, text='Frame', style='Pill.TLabel').pack(side='left')
         slider = SleekSlider(frames, from_=0, to=1, length=frame_width, command=slide, bg=PILL)
         slider.pack(side='left', padx=6)
-        if frame_entry is None:
-            frame_entry = self._frame_box(row, play, toggle, slide, slider, frame_number)
-        frame_entry.pack(in_=frames, side='left')
-        # The box may have been created before the group that now holds it.
-        tk.Misc.tkraise(frame_entry)
+        self._frame_box(frames, play, toggle, slide, slider, frame_number).pack(side='left')
         speed_group = ttk.Frame(row, style='Pill.TFrame')
         speed_group.pack(side='left', padx=(10, 4))
         ttk.Label(speed_group, text='Speed', style='Pill.TLabel').pack(side='left')
@@ -3637,7 +3734,7 @@ class SpiroApp(SpiroBase):
                 index = int(float(number.get())) - 1
             except ValueError:
                 index = current
-            index = max(0, min(int(slider.to), index))
+            index = max(int(slider.from_), min(int(slider.to), index))
             number.set(str(index + 1))
             if index != current:
                 if play.text == '⏸':
@@ -3660,7 +3757,7 @@ class SpiroApp(SpiroBase):
 
         def follow_range(cnf=None, **options):
             configure(cnf, **options)
-            box.configure(to=max(1, int(slider.to) + 1))
+            box.configure(from_=int(slider.from_) + 1, to=max(int(slider.from_) + 1, int(slider.to) + 1))
 
         def follow_position(value):
             place(value)
@@ -3703,9 +3800,36 @@ class SpiroApp(SpiroBase):
             self._germ_mask_bar.pack(before=self._germ_preview_body, anchor='center', pady=(0, 4))
         else:
             self._germ_mask_bar.pack_forget()
+        if self._germ_view.get() == LIVE_CHART_VIEW:
+            # The frame player drives the live chart, so its controls stay.
+            self._seed_interior_btn.configure(state='disabled')
+            if not self._seed_image_controls.winfo_manager():
+                self._seed_image_controls.pack(before=self._seed_show_label, side='left')
+            tk.Misc.tkraise(self._live)
+            self._seed_preview_hint.set('Play or move the frame slider · Click the chart to open that frame')
+            # Seeds, groups or germination may have changed in another view.
+            self._live.invalidate()
+            self._seed_render()
+            return
+        self._live.leave()
         super()._germ_view_changed()
         if self._germ_view.get() not in ('Plate preview', SEED_TABLE_VIEW):
             self._seed_preview_hint.set('Point at a step in the curve to see which seeds germinated there')
+
+    def _draw_germ_chart(self):
+        if self._germ_view.get() == LIVE_CHART_VIEW:
+            # Called when the germination results or the plate change.
+            self._live.invalidate()
+            self._live.render()
+            return
+        super()._draw_germ_chart()
+
+    def _germ_chart_cursor(self):
+        # Every frame change in a chart view comes here, so it moves the live chart too.
+        if self._germ_view.get() == LIVE_CHART_VIEW:
+            self._live.render()
+            return
+        super()._germ_chart_cursor()
 
     def _seed_preview_image(self, frame, drift):
         image = super()._seed_preview_image(frame, drift)
@@ -3718,6 +3842,73 @@ class SpiroApp(SpiroBase):
         self.germ_groups.drag = None
         self.germ_groups.refresh()
         super()._seed_switch_plate()
+
+    def _seed_plate_chosen(self):
+        """The user picked a plate: show its plate preview. A plate without groups is offered the groups of the
+        first plate that has some."""
+        if self._germ_view.get() != 'Plate preview':
+            self._germ_view.set('Plate preview')
+        self._seed_switch_plate()
+        pid = self._seed_plate_var.get()
+        if not pid or self.plate_rois.get(pid) or self.plate_seeds.get(pid) or self.inputs_locked():
+            return
+        source = next((other for other, rois in self.plate_rois.items() if rois and other != pid), None)
+        rois = source and self._ask_copied_groups(pid, source, self.plate_rois[source])
+        if rois and self._seed_plate_var.get() == pid:
+            self._save_germ_groups(rois)
+            self.germ_groups.refresh()
+
+    def _ask_copied_groups(self, pid, source, rois):
+        """Offer another plate's groups at the same positions, to rename here; the groups to use, or None."""
+        rois = self._copy_rois(rois)
+        dialog = tk.Toplevel(self)
+        dialog.withdraw()
+        dialog.title('Groups for this plate')
+        dialog.configure(bg=PANEL)
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        body = ttk.Frame(dialog, style='Panel.TFrame', padding=(22, 18))
+        body.pack(fill='both', expand=True)
+        ttk.Label(body, text=f'{pid} has no groups yet. Use the groups of {source}, at the same positions? '
+                             'Rename them here, then drag them in the preview to fit this plate.',
+                  style='Panel.TLabel', wraplength=420, justify='left').pack(anchor='w')
+        rows = ttk.Frame(body, style='Panel.TFrame')
+        rows.pack(fill='x', pady=(14, 0))
+        rows.columnconfigure(1, weight=1)
+        names = []
+        for row, roi in enumerate(rois):
+            tk.Frame(rows, bg=roi['color'], width=12, height=12).grid(row=row, column=0, padx=(0, 8))
+            names.append(tk.StringVar(value=roi['name']))
+            ttk.Entry(rows, textvariable=names[-1], width=34, font=UI_FONT).grid(row=row, column=1, sticky='ew',
+                                                                               pady=2)
+        chosen = []
+
+        def use(_event=None):
+            for roi, name in zip(rois, names):
+                roi['name'] = name.get().strip() or roi['name']
+            chosen.append(rois)
+            dialog.destroy()
+
+        buttons = ttk.Frame(body, style='Panel.TFrame')
+        buttons.pack(fill='x', pady=(18, 0))
+        RoundedButton(buttons, text='Use these groups', primary=True, bg=PANEL, command=use).pack(side='right')
+        RoundedButton(buttons, text='Draw new groups', bg=PANEL, command=dialog.destroy).pack(side='right',
+                                                                                              padx=(0, 8))
+        self._show_dialog(dialog, use)
+        dialog.wait_window()
+        return chosen[0] if chosen else None
+
+    def _show_dialog(self, dialog, confirm):
+        """Show a withdrawn dialog centred over the window and modal: Return confirms, Escape closes it."""
+        dialog.bind('<Return>', confirm)
+        dialog.bind('<Escape>', lambda _event: dialog.destroy())
+        dialog.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - dialog.winfo_reqwidth()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - dialog.winfo_reqheight()) // 3
+        dialog.geometry(f'+{max(x, 0)}+{max(y, 0)}')
+        dialog.deiconify()
+        dialog.grab_set()
+        dialog.focus_set()
 
     def _track_all(self):
         # Read on the main thread; the base worker passes these to the seed masks.
@@ -3818,7 +4009,7 @@ class SpiroApp(SpiroBase):
         """Ask for a saved analysis and read its settings; returns (settings, folder name) or None."""
         if self.inputs_locked():
             return None
-        initial = self._results_dir() if self.experiment and self._results_dir().is_dir() else None
+        initial = self._analysis_dir() if self.experiment and self._analysis_dir().is_dir() else None
         path = filedialog.askopenfilename(
             title=f'Load {ASSAYS[assay].lower()} settings: pick settings.json or session.json of saved results',
             parent=self, initialdir=str(initial) if initial else None,
@@ -4048,27 +4239,10 @@ class SpiroApp(SpiroBase):
             system.invalidate(plates)
             system.update_state()
 
-    def _invalidate_change(self, plates=None):
-        # Both v2 assays are already invalidated by _invalidate_growth.
-        pass
-
-    def _update_analysis_coordinates(self, pid, previous, current):
-        # Reuse the original coordinate transform with all of the v2 ROIs
-        # and independent seedling anchors in the same native plate space.
-        groups = self._change_roi_overrides.pop(pid, None)
-        seedlings = self._change_seeds.pop(pid, None)
-        self._change_roi_overrides[pid] = [r for assay in self.systems.values()
-                                          for r in assay.groups.get(pid, [])]
-        self._change_seeds[pid] = [s for assay in self.systems.values() for s in assay.anchors.get(pid, [])]
-        try:
-            return super()._update_analysis_coordinates(pid, previous, current)
-        finally:
-            self._change_roi_overrides.pop(pid, None)
-            self._change_seeds.pop(pid, None)
-            if groups is not None:
-                self._change_roi_overrides[pid] = groups
-            if seedlings is not None:
-                self._change_seeds[pid] = seedlings
+    def _analysis_extras(self, pid):
+        # The root and shoot groups and their own seedling anchors share the germination coordinates.
+        return ([roi for system in self.systems.values() for roi in system.groups.get(pid, [])],
+                [seed for system in self.systems.values() for seed in system.anchors.get(pid, [])])
 
     def _open_folder(self):
         if self._loading_experiment or self._selecting_experiment or self.inputs_locked():
@@ -4083,14 +4257,15 @@ class SpiroApp(SpiroBase):
         finally:
             self._selecting_experiment = False
         restore = None
-        latest = Path(folder) / 'SPIRO_sessions_v2' / 'latest_session.json' if folder else None
+        latest = latest_session(folder) if folder else None
         if latest is not None and latest.is_file():
             when = datetime.fromtimestamp(latest.stat().st_mtime)
             restore = messagebox.askyesnocancel(
                 'Restore previous work?',
                 f'This experiment has work saved on {when:%Y-%m-%d at %H:%M}: scale, drift correction, crop, seeds, '
                 'settings and tracking results.\n\nYes: continue where you left off.\nNo: start fresh. Earlier '
-                'sessions stay in SPIRO_sessions_v2 and can be opened with Load session.', parent=self)
+                f'sessions stay in {latest.parent.relative_to(folder)} and can be opened with Load session.',
+                parent=self)
             if restore is None:
                 folder = ''
         if not folder:
@@ -4212,15 +4387,7 @@ class SpiroApp(SpiroBase):
         for var in values:
             var.trace_add('write', refresh)
         refresh()
-        dialog.bind('<Return>', confirm)
-        dialog.bind('<Escape>', lambda _event: dialog.destroy())
-        dialog.update_idletasks()
-        x = self.winfo_rootx() + (self.winfo_width() - dialog.winfo_reqwidth()) // 2
-        y = self.winfo_rooty() + (self.winfo_height() - dialog.winfo_reqheight()) // 3
-        dialog.geometry(f'+{max(x, 0)}+{max(y, 0)}')
-        dialog.deiconify()
-        dialog.grab_set()
-        dialog.focus_set()
+        self._show_dialog(dialog, confirm)
 
     def _shift_experiment(self, plan):
         """Apply a planned time shift, then reload the experiment with the saved work."""
@@ -4245,7 +4412,7 @@ class SpiroApp(SpiroBase):
         messagebox.showinfo(title, f'Renamed {len(plan.renames)} images. The experiment now starts '
                                    f'{plan.new_start:%Y-%m-%d %H:%M:%S}.\n\nList of renamed files: {log.name}{note}',
                             parent=self)
-        latest = Path(plan.folder) / 'SPIRO_sessions_v2' / 'latest_session.json'
+        latest = latest_session(plan.folder)
         if latest.is_file():
             self._load_session_file(latest)
         else:
@@ -4336,7 +4503,7 @@ class SpiroApp(SpiroBase):
         self._manual_px.set(f'{self.px_per_cm:.1f}' if self.px_per_cm else '')
         for state in (self.drift_results, self._drift_references, self._use_drift_by_plate,
                       self._track_ranges, self._track_settings, self.plate_meas, self.plate_germ,
-                      self._growth_ranges, self._growth_roi_overrides, self._assay_save_queue):
+                      self._assay_save_queue):
             state.clear()
         self._track_range_plate = None
         self._persist_var.set(DEFAULT_PERSIST_N)
@@ -4425,13 +4592,12 @@ class SpiroApp(SpiroBase):
                 else:
                     system.switch()
             else:
-                system.playing = False
-                system.play.configure(text='▶')
+                system.pause_playback()
         self._assay_controls_changed()
 
     def _session_dir(self):
         if self.experiment:
-            folder = Path(self.experiment.folder) / 'SPIRO_sessions_v2'
+            folder = self._analysis_dir() / SESSION_FOLDER
             folder.mkdir(parents=True, exist_ok=True)
             return folder
 
@@ -4471,7 +4637,7 @@ class SpiroApp(SpiroBase):
         super()._restore_drift_session(session)
         self._update_crop_controls()
 
-    def _restore_change_session(self, saved, plates):
+    def _restore_growth_session(self, saved, plates):
         if isinstance(saved, dict):
             default, overrides = load_growth_normalization(saved, plates)
             self.growth_normalization_default = default
@@ -4486,69 +4652,71 @@ class SpiroApp(SpiroBase):
         self._show_germ_segmentation_note()
         self.after_idle(self._seed_switch_plate)
 
-    def _incomplete_growth_save(self, results, assay, processed_plates):
-        slug = next(key for key in ('root', 'shoot') if ASSAYS[key] == assay)
-        saves = find_saves(results, slug)
+    @staticmethod
+    def _superseded_save(folder, settings):
+        """The newest save in folder when the new save holds all of it unchanged, as (folder, identity); else None.
+
+        Analysing plate after plate then grows one save instead of piling up overlapping ones, while a save
+        whose settings or plate results differ from the new one stays as history.
+        """
+        saves = stamped_saves(folder)
         if not saves:
             return None
         previous = saves[0]
-        if previous.is_symlink() or previous.resolve() != results.resolve() / previous.name:
+        if previous.is_symlink() or previous.resolve() != Path(folder).resolve() / previous.name:
             return None
         try:
             original = previous.stat()
-            try:
-                settings = json.loads((previous / 'settings.json').read_text(encoding='utf-8-sig'))
-                saved = settings.get('processed_plates') if isinstance(settings, dict) else None
-            except (OSError, ValueError):
-                saved = None
-            if isinstance(saved, list) and all(isinstance(pid, str) for pid in saved):
-                saved_plates = set(saved)
-            else:
-                path = previous / f'{slug}_measurements_since_selected_frame.csv'
-                with path.open(newline='', encoding='utf-8-sig') as file:
-                    saved_plates = {row['plate_id'] for row in csv.DictReader(file)}
-        except (OSError, KeyError, ValueError, csv.Error):
+            saved = json.loads(saved_file(previous, 'settings.json').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
             return None
-        expected = set(self.experiment.plates)
-        if saved_plates and saved_plates < expected and saved_plates <= processed_plates:
+        if not isinstance(saved, dict) or not isinstance(saved.get('plate_fingerprints'), dict):
+            return None
+        per_plate = ('processed_plates', 'plate_fingerprints')
+        same_settings = ({k: v for k, v in saved.items() if k not in per_plate}
+                         == json.loads(json.dumps({k: v for k, v in settings.items() if k not in per_plate})))
+        new = settings['plate_fingerprints']
+        if same_settings and all(new.get(pid) == value for pid, value in saved['plate_fingerprints'].items()):
             return previous.resolve(), (original.st_dev, original.st_ino, original.st_mtime_ns)
         return None
 
-    def _save_assay_snapshot(self, assay, write, progress=False, processed_plates=None, settings=None):
-        """Run write(stage) in the background; with progress, write(stage, report) reports (done, total)."""
+    @staticmethod
+    def _fingerprint(*data):
+        """A short digest of a plate's saved results, to tell whether a later save changed them."""
+        text = json.dumps(data, sort_keys=True, default=str)
+        return hashlib.sha1(text.encode('utf-8')).hexdigest()
+
+    def _save_assay_snapshot(self, assay, write, fingerprints, progress=False, settings=None):
+        """Run write(stage) in the background into a new timestamped folder of the assay's tab folder;
+        with progress, write(stage, report) reports (done, total).
+
+        fingerprints maps each saved plate to _fingerprint() of its results.
+        """
         info = next((pane.saving for pane in self.systems.values() if pane.name == assay), self._germ_save)
         exp = self.experiment
         if settings is None:
             settings = self._assay_settings(assay)
-            if processed_plates is not None:
-                settings['processed_plates'] = sorted(processed_plates)
+        settings['processed_plates'] = sorted(fingerprints)
+        settings['plate_fingerprints'] = dict(fingerprints)
         if assay in self._assay_save_jobs:
-            self._assay_save_queue[assay] = exp, write, progress, processed_plates, settings
+            self._assay_save_queue[assay] = exp, write, fingerprints, progress, settings
             return
-        results = self._results_dir()
-        replacement = None
-        coverage = ''
-        if processed_plates is not None:
-            coverage = growth_plate_coverage(processed_plates, len(exp.plates))
-            replacement = self._incomplete_growth_save(results, assay, processed_plates)
-            if replacement is not None:
-                choice = messagebox.askyesnocancel(
-                    'Replace incomplete results?',
-                    f'The new results include all plates from the incomplete save below.\n\n{replacement[0].name}'
-                    f'\n\nUpdated coverage: {coverage}.\n\nYes replaces this folder. No keeps both saves. '
-                    'Cancel skips saving.',
-                    default=messagebox.YES, parent=self)
-                if choice is None:
-                    info.finish('Save canceled')
-                    return
-                if not choice:
-                    replacement = None
+        slug = next(key for key, name in ASSAYS.items() if name == assay)
+        folder = self._analysis_dir() / ASSAY_FOLDERS[slug]
+        replacement = self._superseded_save(folder, settings)
+        try:
+            coverage = growth_plate_coverage(fingerprints, len(exp.plates)) if fingerprints else ''
+        except ValueError:      # plate folders not named plate1, plate2, …
+            coverage = ''
         self._assay_save_jobs[assay] = exp
         info.start('Saving results…')
         inner = write
 
         def write(stage, *report):
-            (stage/'settings.json').write_text(json.dumps(settings, indent=2), encoding='utf-8')
+            # The settings go with the session and masks into Session parameters.
+            parameters = stage / PARAMETERS
+            parameters.mkdir(exist_ok=True)
+            (parameters / 'settings.json').write_text(json.dumps(settings, indent=2), encoding='utf-8')
             inner(stage, *report)
 
         def report(done, total):
@@ -4557,7 +4725,7 @@ class SpiroApp(SpiroBase):
         def finish(error, name=''):
             self._assay_save_jobs.pop(assay, None)
             if self.experiment is exp:
-                info.finish('Saving failed' if error else f'Results saved in {name}')
+                info.finish('Saving failed' if error else f'Results saved in {folder.name}/{name}')
                 if error:
                     messagebox.showerror('Export failed', error, parent=self)
             else:
@@ -4568,7 +4736,7 @@ class SpiroApp(SpiroBase):
 
         def worker():
             try:
-                with self._assay_output(results, assay, replacement, coverage) as (stage, out):
+                with self._assay_output(folder, replacement, coverage) as (stage, out):
                     if progress:
                         write(stage, report)
                     else:
@@ -4595,17 +4763,22 @@ class SpiroApp(SpiroBase):
         scale = self.px_per_cm
 
         def write(out, report):
-            total = self._export_steps(germ) + (1 if debug else 0)
+            rows, inputs = mask_inputs() if debug else ([], {})
+            # Reading and writing the mask images takes far longer than the rest, so each frame counts as a step.
+            total = self._export_steps(session, germ) + growth_debug_steps(rows, inputs)
             done = 0
 
             def tick():
                 nonlocal done
                 done += 1
-                report(done, total)
+                report(min(done, total), total)
 
             self._export_worker(out, session, measurements, germ, tick)
-            if not debug:
-                return
+            if debug:
+                _write_debug_bundle(out/PARAMETERS/'germination_masks.zip', rows, inputs, self._analysis_image,
+                                    scale, tick)
+
+        def mask_inputs():
             masks, rows = {pid: {} for pid in plates}, []
             empty = np.empty((0, 2), dtype=np.float32)
             for pid in plates:
@@ -4620,11 +4793,14 @@ class SpiroApp(SpiroBase):
                         if outline:
                             frame_masks = masks[pid].setdefault(m.frame_idx, {})
                             frame_masks[sid] = GrowthOverlay([np.asarray(outline)], empty, [])
-            inputs = {pid: (frames[pid], drift[pid], masks[pid]) for pid in plates}
-            _write_debug_bundle(out/'germination_masks.zip', rows, inputs, self._analysis_image, scale)
-            tick()
+            return rows, {pid: (frames[pid], drift[pid], masks[pid]) for pid in plates}
 
-        self._save_assay_snapshot('Germination assay', write, progress=True)
+        assay = ASSAYS['germination']
+        fingerprints = {pid: self._fingerprint(session['germination_results'].get(pid),
+                                               session['plate_seeds'].get(pid), session['plate_rois'].get(pid))
+                        for pid in plates}
+        settings = {**self._assay_settings(assay), 'px_per_cm': scale, 'masks_saved': debug}
+        self._save_assay_snapshot(assay, write, fingerprints, progress=True, settings=settings)
 
     def _export_current_germ_masks(self):
         if self._germ_debug.get() and not self.inputs_locked():

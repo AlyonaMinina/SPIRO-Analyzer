@@ -27,10 +27,12 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 from spiro_data    import load_experiment, load_display, load_full, DISPLAY_SCALE, DisplayCache
 from spiro_scale   import detect_scale_bar, px_per_cm_from_points
-from spiro_drift   import DriftResult, compute_drift_async, apply_warp, scale_warp, export_drift_stacks
+from spiro_drift   import DriftResult, compute_drift_async, apply_warp, scale_warp
 from spiro_seeds   import (detect_seeds_in_roi, track_seeds_fullres, GerminationResult, SeedMeasurement,
                             detect_all_germinations, DEFAULT_PERIM_THRESH, DEFAULT_PERSIST_N)
-from spiro_charts  import germination_figure, white_chart_exports
+from spiro_charts  import (file_name, germination_events, germination_figure, germination_t50_table,
+                           white_chart_exports)
+from spiro_combine import ANALYSIS, GERMINATION_PER_SEED, LEGACY_SESSION_FOLDERS, PARAMETERS, SESSION_FOLDER
 
 
 def cv2pil(bgr):
@@ -41,6 +43,11 @@ def cv2pil(bgr):
 def piltk(image):
     """A Pillow image as a Tk photo."""
     return ImageTk.PhotoImage(image)
+
+
+def playback_delay(speed):
+    """Milliseconds between frames for a playback speed from 1 (slow) to 10 (fast)."""
+    return max(50, 1100 - int(speed) * 100)
 
 # SPIRO design tokens (local GUI theme)
 BG       = '#0b0b0b'     # very dark grey primary background
@@ -76,7 +83,6 @@ HEADER_FONT_SIZE = 19
 UI_FONT         = (FONT_NAME, UI_FONT_SIZE)
 UI_FONT_BOLD    = (FONT_NAME, HEADER_FONT_SIZE)   # intentionally not bold
 UI_FONT_SM      = (FONT_NAME, SMALL_FONT_SIZE)
-UI_FONT_SM_BOLD = (FONT_NAME, SMALL_FONT_SIZE)    # intentionally not bold
 
 
 class RoundedButton(tk.Canvas):
@@ -326,12 +332,11 @@ def apply_spiro_theme(root):
         s.theme_use('clam')
     except tk.TclError:
         pass
-    global FONT_NAME, UI_FONT, UI_FONT_BOLD, UI_FONT_SM, UI_FONT_SM_BOLD
+    global FONT_NAME, UI_FONT, UI_FONT_BOLD, UI_FONT_SM
     FONT_NAME = _pick_font(root)
     UI_FONT = (FONT_NAME, UI_FONT_SIZE)
     UI_FONT_BOLD = (FONT_NAME, HEADER_FONT_SIZE)   # intentionally not bold
     UI_FONT_SM = (FONT_NAME, SMALL_FONT_SIZE)
-    UI_FONT_SM_BOLD = (FONT_NAME, SMALL_FONT_SIZE) # intentionally not bold
     root.configure(bg=BG)
     root.option_add('*TCombobox*Listbox.background', BG)
     root.option_add('*TCombobox*Listbox.foreground', FG)
@@ -457,6 +462,7 @@ ROI_PALETTE = ['#e74c3c','#3498db','#2ecc71','#f39c12',
                '#9b59b6','#1abc9c','#e67e22','#34495e',
                '#e91e63','#00bcd4']
 SEED_TABLE_VIEW = 'Seed table'
+LIVE_CHART_SUFFIXES = ('.gif', '.mp4')
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -499,13 +505,6 @@ class SpiroBase(tk.Tk):
         self._drift_job     = None
         self._drift_references = {}
         self._use_drift_by_plate = {}
-        self._roi_plate     = None
-        self._roi_frame_idx = 0
-        self._roi_draw_start= None
-        self._roi_drag_end  = None
-        self._roi_scale     = (1.0, 1.0)
-        self._roi_origin    = (0, 0)
-        self._roi_list      = []   # current plate ROIs being edited
         self._track_job = None
         self._track_ranges = {}
         self._track_settings = {}
@@ -513,19 +512,9 @@ class SpiroBase(tk.Tk):
         self._seed_idx      = 0
         self._seed_playing  = False
         self._germ_chart_cache = {}
-        self._growth_roi_overrides = {}
-        self._growth_ranges = {}
-        self._change_seeds = {}
-        self._change_roi_overrides = {}
-        self._change_ranges = {}
-        self._change_treatment = {}
         self._assay_save_jobs = {}
         self._assay_save_queue = {}
         self._closing = False
-
-        # Session autosave state
-        self._session_loaded_path = None
-        self._session_latest_path = None
         self._loading_experiment = False
         self._scale_request = None
 
@@ -733,7 +722,6 @@ class SpiroBase(tk.Tk):
             px = px_per_cm_from_points(self._scale_p1, self._scale_p2)
             if self.px_per_cm != px:
                 self._invalidate_growth()
-                self._invalidate_change()
             self.px_per_cm = px
             self._px_var.set(f'{px:.1f}')
             self._manual_px.set(f'{px:.1f}')
@@ -825,7 +813,6 @@ class SpiroBase(tk.Tk):
             messagebox.showerror('Invalid','Enter a positive number.'); return
         if self.px_per_cm != px:
             self._invalidate_growth()
-            self._invalidate_change()
         self.px_per_cm = px
         self._scale_request = None
         self._px_var.set(f'{px:.1f}')
@@ -862,8 +849,7 @@ class SpiroBase(tk.Tk):
 
     def _drift_load_plate(self):
         pid = self._drift_plate_var.get()
-        plate = self.experiment.plates.get(pid) if self.experiment else None
-        self._drift_frames = plate.frames if plate else []
+        self._drift_frames = self._plate_frames(pid)
         self._use_drift.set(self._use_drift_by_plate.get(pid, True))
         self._drift_notice.set('')
         ref_choices = ['First usable frame']
@@ -931,10 +917,10 @@ class SpiroBase(tk.Tk):
         if previous is current:
             return True
         frames = self.experiment.plates[pid].frames
-        if self._roi_plate == pid:
-            self._roi_autosave(status=False)
-        if not (self.plate_rois.get(pid) or self.plate_seeds.get(pid) or self._growth_roi_overrides.get(pid)
-                or self._change_roi_overrides.get(pid) or self._change_seeds.get(pid)):
+        extra_rois, extra_seeds = self._analysis_extras(pid)
+        rois = [*self.plate_rois.get(pid, []), *extra_rois]
+        seeds = [*self.plate_seeds.get(pid, []), *extra_seeds]
+        if not (rois or seeds):
             return True
         first_day = next((f.frame_idx for f in frames if f.mode == 'day'), 0)
         prior_idx = previous.reference_idx if previous is not None else first_day
@@ -956,8 +942,7 @@ class SpiroBase(tk.Tk):
             return warp if warp.shape == (3, 3) else np.vstack((warp, [0, 0, 1]))
 
         mapping = np.linalg.solve(image_warp(current), image_warp(previous))
-        for roi in (*self.plate_rois.get(pid, []), *self._growth_roi_overrides.get(pid, []),
-                    *self._change_roi_overrides.get(pid, [])):
+        for roi in rois:
             x, y, w, h = roi['rect']
             corners = roi.get('corners', ((x, y), (x+w, y), (x+w, y+h), (x, y+h)))
             points = cv2.perspectiveTransform(np.float64([corners]), mapping)[0]
@@ -965,22 +950,21 @@ class SpiroBase(tk.Tk):
             lo = np.floor(points.min(axis=0) + 1e-6).astype(int)
             hi = np.ceil(points.max(axis=0) - 1e-6).astype(int)
             roi['rect'] = (*map(int, lo), *map(int, hi - lo))
-        for seed in (*self.plate_seeds.get(pid, []), *self._change_seeds.get(pid, [])):
+        for seed in seeds:
             p = np.float64([[[seed['cx'], seed['cy']]]])
             seed['cx'], seed['cy'] = map(float, cv2.perspectiveTransform(p, mapping)[0, 0])
-        if self._roi_plate == pid:
-            self._roi_list = self._copy_rois(self.plate_rois[pid])
         return True
+
+    def _analysis_extras(self, pid):
+        """ROIs and seeds, besides the germination ones, that move with the plate's coordinates."""
+        return (), ()
 
     def _refresh_analysis(self, plates):
         self._invalidate_growth(plates)
-        self._invalidate_change(plates)
         for pid in plates:
             self.plate_meas.pop(pid, None)
             self.plate_germ.pop(pid, None)
             self._track_settings.pop(pid, None)
-        if self._roi_plate in plates:
-            self._roi_load_frame()
         if self._seed_plate_var.get() in plates:
             self._seed_render()
             self._refresh_germ_table()
@@ -1000,8 +984,6 @@ class SpiroBase(tk.Tk):
             messagebox.showinfo('No frames', 'This experiment has no images.')
             return
 
-        destination = self._results_dir() if self._save_drift_tiff.get() else None
-
         job = self._drift_job = object()
         self._drift_set_running(True)
         self._drift_progress['value'] = 0
@@ -1009,7 +991,6 @@ class SpiroBase(tk.Tk):
         total_frames = sum(len(plate.frames) for _, plate in plates)
         references = self._drift_references.copy()
         errors, review, retrack = [], [], []
-        export_plates = []
         unavailable = 0
 
         def active():
@@ -1017,9 +998,9 @@ class SpiroBase(tk.Tk):
 
         def update_progress(done_frames):
             if active():
-                self._drift_progress['value'] = done_frames * (50 if destination else 100) / total_frames
+                self._drift_progress['value'] = done_frames * 100 / total_frames
 
-        def finish_batch(export_folder=None, export_errors=()):
+        def finish_batch():
             if not active():
                 return
             self._drift_job = None
@@ -1034,30 +1015,10 @@ class SpiroBase(tk.Tk):
                 notes.append(f'Review ROI and seed positions for {", ".join(review)}.')
             if retrack:
                 notes.append('Rerun germination tracking for the updated plates.')
-            if export_folder is not None and len(export_errors) < len(export_plates):
-                notes.append('TIFF stacks saved in results.')
-            elif destination is not None and not export_plates:
-                notes.append('No corrected frames available for TIFF export.')
             self._drift_notice.set(' '.join(notes))
             self._autosave_session()
             if errors:
                 messagebox.showwarning('Drift correction', '\n'.join(errors))
-            if export_errors:
-                messagebox.showwarning('TIFF export', '\n'.join(export_errors))
-
-        def update_export(pid, written, total):
-            if active():
-                self._drift_progress_text.set(f'Saving {pid} TIFF stack…')
-                self._drift_progress['value'] = 50 + 50 * written / total
-
-        def export():
-            try:
-                folder, failures = export_drift_stacks(
-                    destination, export_plates,
-                    lambda *args: self.after(0, update_export, *args))
-            except Exception as exc:
-                folder, failures = None, [str(exc)]
-            self.after(0, finish_batch, folder, failures)
 
         def accept_result(pid, plate, result):
             nonlocal unavailable
@@ -1074,8 +1035,6 @@ class SpiroBase(tk.Tk):
             registered = result.frame_status.count('Registered')
             unavailable += len(plate.frames) - registered - int(result.reference_idx is not None)
             plate.drift_ok = registered > 0
-            if result.reference_idx is not None and destination is not None:
-                export_plates.append((pid, plate.frames, result))
             if self._drift_plate_var.get() == pid:
                 self._drift_render()
 
@@ -1083,11 +1042,7 @@ class SpiroBase(tk.Tk):
             if not active():
                 return
             if index == len(plates):
-                if export_plates:
-                    self._drift_progress_text.set('Saving corrected TIFF stacks…')
-                    threading.Thread(target=export, daemon=True).start()
-                else:
-                    finish_batch()
+                finish_batch()
                 return
             pid, plate = plates[index]
             self._drift_progress_text.set(f'Correcting {pid} ({index + 1} of {len(plates)})…')
@@ -1156,32 +1111,8 @@ class SpiroBase(tk.Tk):
         self._drift_idx=(self._drift_idx+1)%n
         self._drift_slider.set(self._drift_idx)
         self._drift_render()
-        self.after(max(50,1100-self._drift_speed.get()*100),self._drift_tick)
+        self.after(playback_delay(self._drift_speed.get()), self._drift_tick)
 
-
-    def _roi_refresh_tree(self):
-        if not hasattr(self, '_roi_tree'):
-            return
-
-        for i in self._roi_tree.get_children():
-            self._roi_tree.delete(i)
-
-        plates = sorted(self.experiment.plates) if self.experiment else []
-        complete = 0
-        for pid in plates:
-            rois = self._roi_list if pid == self._roi_plate else self.plate_rois.get(pid, [])
-            complete += bool(rois)
-            for roi in rois:
-                tree_iid = f'{pid}_{roi["id"]}'
-                self._roi_tree.insert(
-                    '',
-                    'end',
-                    iid=tree_iid,
-                    values=(pid, roi['name'])
-                )
-        self._roi_progress['value'] = 100 * complete / len(plates) if plates else 0
-        self._roi_progress_text.set(
-            f'Groups selected on {complete} of {len(plates)} plates' if plates else '')
 
     def _copy_rois(self, rois):
         """Return independent ROI dictionaries so plates never share mutable ROI state."""
@@ -1196,97 +1127,6 @@ class SpiroBase(tk.Tk):
             if 'corners' in r:
                 copied[-1]['corners'] = [list(point) for point in r['corners']]
         return copied
-
-    def _roi_autosave(self, status=True, pid=None):
-        # Save only the ROIs belonging to the plate currently shown in the viewer.
-        pid = pid or self._roi_plate
-        if not pid:
-            return
-        self.plate_rois[pid] = self._copy_rois(self._roi_list)
-        if status:
-            self._roi_refresh_tree()
-
-
-    def _roi_load_frame(self):
-        pid = self._roi_plate
-        if not pid or not self.experiment: return
-        frames = self.experiment.plates[pid].frames
-        if not frames:
-            self._roi_img_cur = None
-            self._roi_canvas.delete('all')
-            self._roi_finfo.set('No frames for this plate.')
-            return
-        idx = max(0, min(int(self._roi_frame_idx), len(frames)-1))
-        self._roi_frame_idx = idx
-        if hasattr(self, '_roi_frame_slider'):
-            self._roi_frame_slider.set(idx)
-        f   = frames[idx]
-        drift = self._analysis_drift(pid)
-        try:
-            self._roi_img_cur = self._analysis_image(f, drift)
-        except (FileNotFoundError, cv2.error):
-            self._roi_img_cur = None
-        if self._roi_img_cur is None:
-            self._roi_canvas.delete('all')
-            self._roi_canvas.create_text(16, 16, anchor='nw', fill=FG,
-                                         text='Frame unavailable for analysis')
-        self._roi_finfo.set(
-            f'Frame {idx+1}/{len(frames)}  '
-            f'{f.datetime.strftime("%Y-%m-%d %H:%M")}  '
-            f'[{f.mode}]  ·  {f.elapsed_h:.1f} h')
-        self._roi_redraw()
-
-
-    def _roi_redraw(self):
-        canvas = self._roi_canvas
-        img    = self._roi_img_cur
-        if img is None: return
-        pil, scale, (px, py), crop, self._roi_pan, (rows, cols) = _preview_geometry(
-            img, canvas, self._roi_zoom, self._roi_pan, self._roi_interior.get())
-        self._roi_zoom_geometry = (scale, (px, py), crop, pil.size)
-        left, top = cols.start + crop[0] / scale, rows.start + crop[1] / scale
-        right, bottom = min(cols.stop, left + pil.width / scale), min(rows.stop, top + pil.height / scale)
-        self._roi_bounds = (left, top, right, bottom)
-        self._roi_scale = (scale, scale)
-        ox, oy = self._roi_origin = (px - left * scale, py - top * scale)
-        self._roi_img_tk = piltk(pil)
-        canvas.delete('all')
-        canvas.create_image(px, py, anchor='nw', image=self._roi_img_tk)
-
-        def display_point(x, y):
-            return ox + x * scale, oy + y * scale
-
-        # Draw ROIs
-        for roi in self._roi_list:
-            x,y,w,h=roi['rect']
-            col=roi['color']
-            x1, y1 = max(x, left), max(y, top)
-            x2, y2 = min(x + w, right), min(y + h, bottom)
-            if x1 >= x2 or y1 >= y2:
-                continue
-            box_left, box_top = display_point(x1, y1)
-            canvas.create_rectangle(box_left, box_top, *display_point(x2, y2),
-                                    outline=col, width=2)
-            canvas.create_text(box_left + 4, box_top + 14, text=roi['name'],
-                               fill=col,anchor='nw',
-                               font=UI_FONT_SM)
-            for corner in [(x, y), (x+w, y), (x, y+h), (x+w, y+h)]:
-                if not self._roi_point_visible(*corner):
-                    continue
-                cx2, cy2 = display_point(*corner)
-                canvas.create_rectangle(
-                    cx2-5, cy2-5, cx2+5, cy2+5,
-                    fill=col,outline=BORDER,width=1)
-        if self._roi_draw_start and self._roi_drag_end:
-            canvas.create_rectangle(*display_point(*self._roi_draw_start),
-                                    *display_point(*self._roi_drag_end),
-                                     outline=BORDER,width=1,dash=(3,3))
-
-
-    def _roi_point_visible(self, x, y):
-        left, top, right, bottom = self._roi_bounds
-        return left <= x <= right and top <= y <= bottom
-
 
     def _detect_all_seeds(self):
         if self._drift_job is not None or self._assay_inputs_locked():
@@ -1364,7 +1204,7 @@ class SpiroBase(tk.Tk):
         self._germ_view.set('Plate preview')
         self._seed_idx = day0.frame_idx
 
-        self._seed_slider.configure(to=max(0,len(frames)-1))
+        self._seed_slider.configure(from_=0, to=max(0, len(frames)-1))
         self._seed_slider.set(self._seed_idx)
         self._seed_render()
         self._refresh_germ_table()
@@ -1380,10 +1220,13 @@ class SpiroBase(tk.Tk):
             'Right-click a missed seed to add it.'
         )
 
-    def _seed_frames(self):
-        pid = self._seed_plate_var.get()
-        plate = self.experiment.plates.get(pid) if self.experiment else None
+    def _plate_frames(self, pid):
+        """The frames of plate pid, or [] without an experiment or such a plate."""
+        plate = self.experiment.plates.get(pid) if self.experiment and pid else None
         return plate.frames if plate else []
+
+    def _seed_frames(self):
+        return self._plate_frames(self._seed_plate_var.get())
 
     def _seed_switch_plate(self):
         """Switch the germination viewer to another plate, even before seeds were detected there."""
@@ -1391,7 +1234,7 @@ class SpiroBase(tk.Tk):
         self._seed_idx = 0
         self._seed_zoom = 1.0
         self._seed_pan = (0.0, 0.0)
-        self._seed_slider.configure(to=max(0, len(self._seed_frames()) - 1))
+        self._seed_slider.configure(from_=0, to=max(0, len(self._seed_frames()) - 1))
         self._seed_slider.set(0)
         self._seed_render()
         self._refresh_germ_table()
@@ -1531,10 +1374,12 @@ class SpiroBase(tk.Tk):
     def _seed_tick(self):
         n = len(self._seed_frames())
         if not self._seed_playing or not n: return
-        self._seed_idx=(self._seed_idx+1)%n
+        # Loop within the slider's range, which the live chart can limit to the analysed frames.
+        first, last = int(self._seed_slider.from_), min(n - 1, int(self._seed_slider.to))
+        self._seed_idx = self._seed_idx + 1 if first <= self._seed_idx < last else first
         self._seed_slider.set(self._seed_idx)
         self._seed_render()
-        self.after(max(50,1100-self._seed_speed.get()*100),self._seed_tick)
+        self.after(playback_delay(self._seed_speed.get()), self._seed_tick)
 
     def _seed_click(self,event):
         """Left-click inside circle → delete seed."""
@@ -1606,7 +1451,19 @@ class SpiroBase(tk.Tk):
 
     @staticmethod
     def _frame_range_values(selections, pid, frame_count):
-        return selections.get(pid, ('1', str(max(1, frame_count)), True))
+        """The frame range of a plate. A plate gets its own range when the user sets one or the plate is
+        analysed. Until then it shows the range of the first plate that got one, clipped to its own frames."""
+        whole = ('1', str(max(1, frame_count)), True)
+        if pid in selections or not frame_count:
+            return selections.get(pid, whole)
+        for first, last, enabled in list(selections.values())[:1]:
+            try:
+                first, last = int(first), min(int(last), frame_count)
+            except (TypeError, ValueError):
+                break
+            if 1 <= first <= last:
+                return str(first), str(last), enabled
+        return whole
 
     @staticmethod
     def _saved_frame_ranges(saved, plates):
@@ -1617,6 +1474,17 @@ class SpiroBase(tk.Tk):
                     first, last, enabled = selection
                     ranges[pid] = (str(first), str(last), enabled is True)
         return ranges
+
+    def _restore_frame_ranges(self, selections, saved, plates, analysed=()):
+        """Put the saved ranges first, so the plate whose range was set first stays the one new plates copy.
+        Plates analysed without a saved range used the whole time-lapse, and keep it."""
+        restored = self._saved_frame_ranges(saved, plates)
+        for pid in analysed:
+            if pid in plates and pid not in restored:
+                restored[pid] = ('1', str(max(1, len(plates[pid].frames))), True)
+        restored.update((pid, value) for pid, value in selections.items() if pid not in restored)
+        selections.clear()
+        selections.update(restored)
 
     def _show_track_range(self):
         pid = self._seed_plate_var.get()
@@ -1644,9 +1512,13 @@ class SpiroBase(tk.Tk):
     def _tracking_frames(self, pid):
         return self._frames_in_range(pid, self._track_ranges)
 
-    def _frames_in_range(self, pid, selections):
+    def _frames_in_range(self, pid, selections, keep=False):
+        """The plate's frames in its range. keep, when the plate is analysed, gives the plate its range for good,
+        so later edits on another plate never change it."""
         frames = self.experiment.plates[pid].frames
         first, last, enabled = self._frame_range_values(selections, pid, len(frames))
+        if keep and frames:
+            selections.setdefault(pid, (first, last, enabled))
         if not enabled or not frames:
             return frames
         try:
@@ -1712,7 +1584,7 @@ class SpiroBase(tk.Tk):
             self._seed_action_status.set('Detect seeds on the selected plate first')
             return
         try:
-            frames = self._tracking_frames(pid)
+            frames = self._frames_in_range(pid, self._track_ranges, keep=True)
         except ValueError as exc:
             messagebox.showwarning('Frame range', str(exc))
             return
@@ -1910,14 +1782,15 @@ class SpiroBase(tk.Tk):
     # ══════════════════════════════════════════════════════════════════
     # ASSAY EXPORTS
     # ══════════════════════════════════════════════════════════════════
-    def _results_dir(self):
-        return Path(self.experiment.folder) / 'results'
+    def _analysis_dir(self):
+        return Path(self.experiment.folder) / ANALYSIS
 
     @contextmanager
-    def _assay_output(self, results, assay, replacement=None, coverage=''):
+    def _assay_output(self, results, replacement=None, coverage=''):
+        """Write a save into a new timestamped folder in results; replacement=(folder, identity) swaps an older save
+        for it."""
         results = results.resolve()
-        stamp = datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f')
-        name = f'{assay} {stamp}'
+        name = datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f')
         out = results / (f'{name} ({coverage})' if coverage else name)
         staging = results / f'.{name}.partial'
         staging.mkdir(parents=True, exist_ok=False)
@@ -1940,19 +1813,24 @@ class SpiroBase(tk.Tk):
                 except OSError:
                     backup.rename(previous)
                     raise
+                # Live charts exported into the older save move along; the save itself never writes them.
+                for path in backup.iterdir():
+                    if path.is_file() and path.suffix.lower() in LIVE_CHART_SUFFIXES and not (out / path.name).exists():
+                        path.replace(out / path.name)
                 shutil.rmtree(backup, ignore_errors=True)
         finally:
-            if staging.exists():
-                for path in staging.iterdir():
-                    if path.is_file():
-                        path.unlink(missing_ok=True)
-                staging.rmdir()
+            shutil.rmtree(staging, ignore_errors=True)
 
 
     @staticmethod
-    def _export_steps(germination):
+    def _germination_groups(session, germination):
+        return sorted({seed.get('genotype') or 'Unassigned' for pid in germination
+                       for seed in session['plate_seeds'][pid]})
+
+    @classmethod
+    def _export_steps(cls, session, germination):
         """Number of tick() calls _export_worker makes for these plates."""
-        return 4 + len(germination)
+        return 5 + len(cls._germination_groups(session, germination))
 
     @white_chart_exports()
     def _export_worker(self, out, session, measurements, germination, tick=None):
@@ -1960,7 +1838,7 @@ class SpiroBase(tk.Tk):
         tick = tick or (lambda: None)
         seeds_by_plate = {pid: session['plate_seeds'][pid] for pid in germination}
 
-        # 1. Germination CSV
+        # 1. Germination of each seed
         rows=[]
         for pid,seeds in seeds_by_plate.items():
             germ = germination.get(pid, {})
@@ -1970,7 +1848,7 @@ class SpiroBase(tk.Tk):
                     'plate_id':     pid,
                     'seed_id':      s['id'],
                     'group_num':    s.get('group_num',''),
-                    'genotype':     s.get('genotype',''),
+                    'group_name':   s.get('genotype',''),
                     'label':        s.get('label',''),
                     't_earliest_h': g.t_earliest_h  if g else None,
                     't_confirmed_h':g.t_confirmed_h if g else None,
@@ -1978,10 +1856,16 @@ class SpiroBase(tk.Tk):
                     'frame_earliest': g.frame_earliest if g else None,
                     'frame_confirmed':g.frame_confirmed if g else None,
                 })
-        pd.DataFrame(rows).to_csv(out/'germination_times.csv',index=False)
+        pd.DataFrame(rows).to_csv(out/GERMINATION_PER_SEED,index=False)
         tick()
 
-        # 2. Measurements CSV
+        # 2. T50 of each group and its comparison between groups
+        events = germination_events(seeds_by_plate, germination, measurements)
+        if events:
+            pd.DataFrame(germination_t50_table(events)).to_csv(out/'germination_T50_per_group.csv', index=False)
+        tick()
+
+        # 3. Measurements CSV
         rows=[]
         px=max(1.0,session['px_per_cm'])
         for pid,seeds in seeds_by_plate.items():
@@ -1992,7 +1876,7 @@ class SpiroBase(tk.Tk):
                         'plate_id':   pid,
                         'seed_id':    s['id'],
                         'group_num':  s.get('group_num',''),
-                        'genotype':   s.get('genotype',''),
+                        'group_name': s.get('genotype',''),
                         'label':      s.get('label',''),
                         'frame_idx':  m.frame_idx,
                         'elapsed_h':  m.elapsed_h,
@@ -2014,17 +1898,18 @@ class SpiroBase(tk.Tk):
         pd.DataFrame(rows).to_csv(out/'seed_measurements.csv',index=False)
         tick()
 
-        for pid in (None, *sorted(germination)):
-            figure = germination_figure(seeds_by_plate, germination, measurements, pid)
+        # 4. Charts across every plate: all groups together, then each group.
+        for group in (None, *self._germination_groups(session, germination)):
+            figure = germination_figure(seeds_by_plate, germination, measurements, group=group)
             if figure is not None:
-                stem = 'kaplan_meier' if pid is None else f'{pid}_germination'
-                figure.savefig(out / f'{stem}.png')
-                figure.savefig(out / f'{stem}.pdf')
+                name = 'all groups' if group is None else f'group {file_name(group)}'
+                figure.savefig(out / f'Germination for {name}.png')
             tick()
 
-        # 4. Session JSON
+        # 5. Session JSON, beside the settings and debug files
         session['exported_at'] = datetime.now().isoformat()
-        self._write_session(out / 'session.json', session)
+        (out / PARAMETERS).mkdir(exist_ok=True)
+        self._write_session(out / PARAMETERS / 'session.json', session)
         tick()
 
 
@@ -2119,11 +2004,6 @@ class SpiroBase(tk.Tk):
         if not self.experiment:
             return None
         perim_thresh, persist_n = self._track_parameters() or (DEFAULT_PERIM_THRESH, DEFAULT_PERSIST_N)
-
-        # Make sure the currently edited ROI list is reflected in plate_rois.
-        if getattr(self, '_roi_plate', None):
-            self.plate_rois[self._roi_plate] = self._copy_rois(self._roi_list)
-
         drift_payload = {}
         for pid, result in self.drift_results.items():
             drift_payload[pid] = {
@@ -2181,18 +2061,8 @@ class SpiroBase(tk.Tk):
                 ]
                 for pid, seeds in self.plate_seeds.items()
             },
-            'growth_rois': {pid: self._copy_rois(rois) for pid, rois in self._growth_roi_overrides.items()},
-            'growth_frame_ranges': self._growth_ranges.copy(),
-            'growth_change': {
-                'rois': {pid: self._copy_rois(rois) for pid, rois in self._change_roi_overrides.items()},
-                'adjust_rois': {pid: True for pid in self._change_roi_overrides},
-                'frame_ranges': self._change_ranges.copy(),
-                'treatment_frames': self._change_treatment.copy(),
-                'seedlings': {pid: [{key: seed[key] for key in ('id', 'cx', 'cy', 'diameter_px', 'roi_id',
-                                                               'group_num', 'genotype', 'color') if key in seed}
-                                    for seed in seeds]
-                              for pid, seeds in self._change_seeds.items()},
-            },
+            # The root and shoot assays keep their setup here; the key predates them.
+            'growth_change': {},
             'drift_results': drift_payload,
             'use_drift_corrected_by_plate': {
                 pid: self._use_drift_by_plate.get(pid, True) for pid in self.experiment.plates
@@ -2279,7 +2149,6 @@ class SpiroBase(tk.Tk):
             session = self._collect_session_data()
             latest_path = session_dir / 'latest_session.json'
             self._write_session(latest_path, session)
-            self._session_latest_path = latest_path
 
             if make_snapshot:
                 stamp = datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f')
@@ -2372,8 +2241,6 @@ class SpiroBase(tk.Tk):
 
     def _load_session_file(self, path):
         path = Path(path)
-        self._session_loaded_path = path
-
         try:
             with open(path) as f:
                 session = json.load(f)
@@ -2390,11 +2257,15 @@ class SpiroBase(tk.Tk):
 
         folder_path = Path(folder) if folder else None
 
-        # If a session was saved inside ExperimentFolder/SPIRO_sessions,
-        # recover the experiment folder from the session file location.
-        if (not folder_path or not folder_path.exists()) and path.parent.name in ('SPIRO_sessions', 'SPIRO_sessions_v2'):
-            candidate = path.parent.parent
-            if candidate.exists():
+        # If the experiment folder moved, recover it from where the session file sits in it.
+        if not folder_path or not folder_path.exists():
+            if path.parent.name == SESSION_FOLDER and path.parent.parent.name == ANALYSIS:
+                candidate = path.parent.parent.parent
+            elif path.parent.name in LEGACY_SESSION_FOLDERS:
+                candidate = path.parent.parent
+            else:
+                candidate = None
+            if candidate is not None and candidate.exists():
                 folder_path = candidate
 
         if not folder_path or not folder_path.exists():
@@ -2460,15 +2331,7 @@ class SpiroBase(tk.Tk):
             def finish_load():
                 self._on_exp_loaded()
                 self._restore_drift_session(session)
-                self._growth_ranges.update(self._saved_frame_ranges(session.get('growth_frame_ranges'), exp.plates))
-                growth_rois = session.get('growth_rois')
-                if isinstance(growth_rois, dict):
-                    for pid, rois in growth_rois.items():
-                        if pid in exp.plates and isinstance(rois, list) and all(
-                                isinstance(roi, dict) and 'id' in roi and isinstance(roi.get('rect'), (list, tuple))
-                                and len(roi['rect']) == 4 for roi in rois):
-                            self._growth_roi_overrides[pid] = self._copy_rois(rois)
-                self._restore_change_session(session.get('growth_change'), exp.plates)
+                self._restore_growth_session(session.get('growth_change'), exp.plates)
                 germination_params = session.get('germination_params', {})
                 if not isinstance(germination_params, dict):
                     germination_params = {}
@@ -2478,20 +2341,15 @@ class SpiroBase(tk.Tk):
                     if self._track_parameters() is None:
                         self._persist_var.set(DEFAULT_PERSIST_N)
                         self._perim_var.set(DEFAULT_PERIM_THRESH)
-                self._track_ranges.update(self._saved_frame_ranges(germination_params.get('frame_ranges'), exp.plates))
-                self._restore_germination_results(session.get('germination_results'))
+                saved_results = session.get('germination_results')
+                self._restore_frame_ranges(self._track_ranges, germination_params.get('frame_ranges'), exp.plates,
+                                           saved_results if isinstance(saved_results, dict) else ())
+                self._restore_germination_results(saved_results)
                 self._refresh_track_progress()
 
                 plates = sorted(exp.plates.keys())
 
                 self._drift_plate_combo.set_plates(plates)
-                self._roi_plate_combo.set_plates(plates)
-
-                roi_pids = [pid for pid in plates if self.plate_rois.get(pid)]
-                if roi_pids:
-                    self._roi_plate_var.set(roi_pids[0])
-                    self._roi_switch_plate()
-
                 self._seed_plate_combo.set_plates(plates)
                 if plates:
                     self._seed_plate_var.set(next((pid for pid in plates if self.plate_seeds.get(pid)), plates[0]))

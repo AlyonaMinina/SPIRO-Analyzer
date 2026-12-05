@@ -224,7 +224,7 @@ def use_palette(*modules):
 def share_fonts(*modules):
     """Copy the font tuples the base theme just built into modules that imported them by name."""
     for module in modules:
-        for name in ('UI_FONT', 'UI_FONT_BOLD', 'UI_FONT_SM', 'UI_FONT_SM_BOLD'):
+        for name in ('UI_FONT', 'UI_FONT_BOLD', 'UI_FONT_SM'):
             if hasattr(module, name):
                 setattr(module, name, getattr(spiro_base, name))
 

@@ -91,6 +91,25 @@ class GerminationResult:
 # SEED DETECTION (frame 0)
 # ══════════════════════════════════════════════════════════════════════
 
+def _local_contrast(crop, mode):
+    """Brightness above the local background, its median and robust noise level, and the LAB warmth.
+
+    Night frames use the green channel; day frames lightness plus warmth (LAB b), which brings out seeds.
+    warm is None at night.
+    """
+    warm = None
+    if mode == 'night':
+        intensity = crop[:, :, 1].astype(np.float32)
+    else:
+        lightness, _, warm = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32))
+        intensity = lightness + 0.7 * warm
+    smooth = cv2.GaussianBlur(intensity, (0, 0), 0.6)
+    contrast = smooth - cv2.GaussianBlur(smooth, (0, 0), 6.0)
+    center = np.median(contrast)
+    noise = 1.4826 * np.median(np.abs(contrast - center))
+    return contrast, center, noise, warm
+
+
 def detect_seeds_in_roi(img: np.ndarray, roi: Tuple,
                          mode: str = 'day') -> List[dict]:
     """
@@ -103,15 +122,7 @@ def detect_seeds_in_roi(img: np.ndarray, roi: Tuple,
     if not crop.size:
         return []
     x, y = max(0, x), max(0, y)
-    if mode == 'night':
-        intensity = crop[:, :, 1].astype(np.float32)
-    else:
-        lightness, _, warm = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32))
-        intensity = lightness + 0.7 * warm
-    smooth = cv2.GaussianBlur(intensity, (0, 0), 0.6)
-    contrast = smooth - cv2.GaussianBlur(smooth, (0, 0), 6.0)
-    center = np.median(contrast)
-    noise = 1.4826 * np.median(np.abs(contrast - center))
+    contrast, center, noise, _ = _local_contrast(crop, mode)
     threshold = center + max(5.0, 5 * noise)
     mask = (contrast > threshold).astype(np.uint8)
     count, _, stats, centers = cv2.connectedComponentsWithStats(mask)
@@ -158,15 +169,7 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
     if not crop.size:
         return []
     seeds = detect_seeds_in_roi(img, (x0, y0, x1 - x0, y1 - y0), mode)
-    if mode == 'night':
-        intensity = crop[:, :, 1].astype(np.float32)
-    else:
-        lightness, _, warm = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32))
-        intensity = lightness + 0.7 * warm
-    smooth = cv2.GaussianBlur(intensity, (0, 0), 0.6)
-    contrast = smooth - cv2.GaussianBlur(smooth, (0, 0), 6.0)
-    center = np.median(contrast)
-    noise = 1.4826 * np.median(np.abs(contrast - center))
+    contrast, center, noise, warm = _local_contrast(crop, mode)
     plant = contrast > center + max(4.0, 4 * noise)
     green = np.zeros_like(plant)
     tissue = np.zeros_like(plant)

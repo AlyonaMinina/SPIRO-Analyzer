@@ -13,9 +13,9 @@ from skimage.morphology import skeletonize
 from skimage.restoration import rolling_ball
 
 
-SHOOT_CHLOROSIS = 'shoot_green_red_ratio'
-SHOOT_CHLOROSIS_BLUE = 'shoot_green_blue_ratio'
-SHOOT_CHLOROSIS_METRICS = (SHOOT_CHLOROSIS, SHOOT_CHLOROSIS_BLUE)
+SHOOT_GREEN_RED = 'shoot_green_red_ratio'
+SHOOT_GREEN_BLUE = 'shoot_green_blue_ratio'
+SHOOT_COLOUR_METRICS = (SHOOT_GREEN_RED, SHOOT_GREEN_BLUE)
 
 
 @dataclass
@@ -43,6 +43,12 @@ class GrowthMeasurement:
     lateral_root_count: Optional[int] = None
     shoot_green_red_ratio: Optional[float] = None
     shoot_green_blue_ratio: Optional[float] = None
+    root_overlap: bool = False
+    estimated_root_length_cm: Optional[float] = None
+    estimated_lateral_root_length_cm: Optional[float] = None
+    estimated_adventitious_root_length_cm: Optional[float] = None
+    visible_lateral_root_count: Optional[int] = None
+    hidden_lateral_root_count: Optional[int] = None
 
 
 class GrowthOverlay(NamedTuple):
@@ -395,9 +401,8 @@ def _orient_like(path, reference):
 def _preserve_root_types(rows, masks, pixel_scales, px_per_cm, identities=None):
     """Associate observed axes with their previously resolved root classes.
 
-    identities, if given, receives the tracked root of each displayed lateral
-    and adventitious axis, keyed by (frame_idx, seed_id), as
-    {'lateral': [...], 'adventitious': [...]} in overlay order.
+    identities, if given, maps (frame_idx, seed_id) to tracked primary,
+    lateral and adventitious axes in overlay order.
     """
     histories = {}
     for row in rows:
@@ -443,7 +448,7 @@ def _preserve_root_types(rows, masks, pixel_scales, px_per_cm, identities=None):
             available = [j for j in available if j not in matches]
         primary_matched = any(trace.kind == 'primary' for trace in matches.values())
         classified = {'primary': [], 'lateral': [], 'adventitious': []}
-        side_traces = {'lateral': [], 'adventitious': []}
+        axis_traces = {'primary': [], 'lateral': [], 'adventitious': []}
         changed = False
         for j, (kind, points) in enumerate(candidates):
             trace = matches.get(j)
@@ -464,10 +469,9 @@ def _preserve_root_types(rows, masks, pixel_scales, px_per_cm, identities=None):
                 changed |= kind != trace.kind or flipped
                 kind = trace.kind
             classified[kind].append(points)
-            if kind in side_traces:
-                side_traces[kind].append(trace)
+            axis_traces[kind].append(trace)
         if identities is not None:
-            identities[row.frame_idx, row.seed_id] = side_traces
+            identities[row.frame_idx, row.seed_id] = axis_traces
         if not changed:
             continue
         primary = classified['primary'][0] if classified['primary'] else overlay.primary[:0]
@@ -1103,7 +1107,7 @@ def _grow_from_tips(rows, masks, identities, pixel_scales, px_per_cm, settings):
     for row in rows:
         overlay = masks.get(row.frame_idx, {}).get(row.seed_id)
         traces = identities.get((row.frame_idx, row.seed_id))
-        if overlay is None or row.root_length_cm is None or len(overlay.primary) < 2:
+        if row.root_overlap or overlay is None or row.root_length_cm is None or len(overlay.primary) < 2:
             continue
         scale = np.asarray(pixel_scales[row.frame_idx], dtype=float)
         tolerance = max(5.0, 2.5 * float(scale.max()))
@@ -1178,6 +1182,99 @@ def _grow_from_tips(rows, masks, identities, pixel_scales, px_per_cm, settings):
                 setattr(row, field, sum((_length_in_cm(p * pixel_scale, px_per_cm) for p in paths), 0.0))
         lengths = (row.root_length_cm, row.lateral_root_length_cm, row.adventitious_root_length_cm)
         row.total_root_length_cm = sum(lengths) if all(length is not None for length in lengths) else None
+
+
+def _crossing_axis_lengths(rows, masks, identities, pixel_scales, px_per_cm):
+    """Capture lengths of observed axes before tip constraints can carry paths forward."""
+    observed = {}
+    for row in rows:
+        key = row.frame_idx, row.seed_id
+        if row.root_status != 'measured' and not row.root_overlap:
+            continue
+        overlay = masks.get(row.frame_idx, {}).get(row.seed_id)
+        axes = identities.get(key)
+        if overlay is None or axes is None:
+            continue
+        scale = np.asarray(pixel_scales[row.frame_idx])
+        lengths = {}
+        for metric, kind, paths in (
+                ('root_length_cm', 'primary', (overlay.primary,)),
+                ('lateral_root_length_cm', 'lateral', overlay.laterals),
+                ('adventitious_root_length_cm', 'adventitious', overlay.adventitious)):
+            lengths[metric] = {id(trace): _length_in_cm(path * scale, px_per_cm)
+                               for trace, path in zip(axes[kind], paths) if len(path) >= 2}
+        observed[key] = lengths
+    return observed
+
+
+def _extrapolate_crossing_axis(samples, time, horizon, max_rate):
+    """Forecast from three reliable lengths, with no shrinking or runaway growth."""
+    if len(samples) < 3 or not 0 < time - samples[-1][0] <= horizon:
+        return None
+    times, lengths = np.asarray(samples).T
+    intervals = np.diff(times)
+    if np.any(intervals <= 0) or np.any(intervals > horizon):
+        return None
+    rate = float(np.clip(np.median(np.diff(lengths) / intervals), 0.0, max_rate))
+    return float(lengths[-1] + rate * (time - times[-1]))
+
+
+def _estimate_root_crossings(rows, observed, max_growth_mm_h):
+    """Estimate missing category lengths and keep visible and hidden lateral counts distinct."""
+    series = {}
+    for row in rows:
+        series.setdefault(row.seed_id, []).append(row)
+    max_rate = max(0.0, float(max_growth_mm_h) / 10)
+    audit_fields = {metric: unconfirmed for metric, unconfirmed, *_ in ROOT_GROWTH_TOLERANCES}
+    for measurements in series.values():
+        if not any(row.root_overlap for row in measurements):
+            continue
+        measurements.sort(key=lambda row: row.frame_idx)
+        intervals = np.diff(sorted({row.elapsed_h for row in measurements}))
+        horizon = min(4.0, 2 * float(np.median(intervals))) if intervals.size else 0.0
+        # The last complete observation defines which established axes belong to
+        # each category. A rejected or estimated frame contributes no history.
+        last = {}
+        history = {}
+        for row in measurements:
+            time = row.elapsed_h
+            paths = observed.get((row.frame_idx, row.seed_id))
+            if not row.root_overlap:
+                if paths is None or row.root_quality:
+                    continue
+                for field, axes in paths.items():
+                    if getattr(row, field) is None or (field == 'root_length_cm' and not axes):
+                        continue
+                    previous = last.get(field)
+                    visits = previous[2] + (time > previous[0]) if previous else 1
+                    last[field] = time, tuple(axes), visits
+                    for axis, length in axes.items():
+                        samples = history.setdefault((field, axis), [])
+                        if samples and time == samples[-1][0]:
+                            samples[-1] = time, length
+                        else:
+                            samples.append((time, length))
+                            del samples[:-3]
+                continue
+            visible = paths or {}
+            if paths is not None and row.unconfirmed_lateral_cm is None:
+                row.visible_lateral_root_count = len(visible['lateral_root_length_cm'])
+            for field, (seen, axes, visits) in last.items():
+                if not 0 < time - seen <= horizon:
+                    continue
+                # A rejected current measurement is not usable even as a partial trace.
+                current = visible.get(field, {}) if getattr(row, audit_fields[field]) is None else {}
+                if field == 'lateral_root_length_cm':
+                    row.hidden_lateral_root_count = sum(axis not in current and len(history[field, axis]) >= 2
+                                                       for axis in axes)
+                if getattr(row, field) is not None or visits < 3:
+                    continue
+                lengths = [current[axis] if axis in current else _extrapolate_crossing_axis(
+                           history[field, axis], time, horizon, max_rate) for axis in axes]
+                if all(value is not None for value in lengths):
+                    setattr(row, f'estimated_{field}', sum(lengths, 0.0))
+            if any(getattr(row, f'estimated_{field}') is not None for field in audit_fields):
+                row.root_quality = 'estimated_crossing'
 
 
 def _outside_growth(series, field, minimum, fraction):
@@ -1270,6 +1367,7 @@ def track_growth(plate_id, seeds, germination, seed_measurements, frames, images
                 for label in values[(values != 0) & (counts > len(x) / 2)]:
                     root_claims.setdefault(int(label), set()).add(seed['id'])
             shared_roots = shared | {label for label, owners in root_claims.items() if len(owners) > 1}
+            overlapping_guides = {sid for label in shared_roots for sid in root_claims.get(label, ())}
             claimed_labels = np.zeros(count, dtype=bool)
             claimed_labels[list(choices.values())] = True
             centers = np.array([(s['cx'] * sx, s['cy'] * sy) for s in seeds])
@@ -1291,8 +1389,11 @@ def track_growth(plate_id, seeds, germination, seed_measurements, frames, images
             component = choices.get(sid)
             prior_time, prior = daylight_shoots.get(sid, (-np.inf, None))
             prior = prior if frame.elapsed_h - prior_time <= 18 else None
+            row.root_overlap = component in shared_roots or (constrained and sid in overlapping_guides)
             if component in shared_roots:
                 row.root_status = row.shoot_status = 'overlapping_seedlings'
+            elif row.root_overlap:
+                row.root_status = 'overlapping_seedlings'
             elif component is not None:
                 result = _plant_measurement(labels, stats, component, colored, templates[sid],
                                             center, sx, sy, px_per_cm, prior, guide, smoothing, delta, threshold,
@@ -1432,9 +1533,12 @@ def track_growth(plate_id, seeds, germination, seed_measurements, frames, images
         last_resolved = resolved
     identities = {}
     _preserve_root_types(rows, masks, pixel_scales, px_per_cm, identities)
+    crossing_observations = None
     if constrained:
         _drop_transient_side_roots(rows, masks, identities, pixel_scales, px_per_cm,
                                    int(settings['min_side_root_frames']))
+        if any(row.root_overlap for row in rows):
+            crossing_observations = _crossing_axis_lengths(rows, masks, identities, pixel_scales, px_per_cm)
         _grow_from_tips(rows, masks, identities, pixel_scales, px_per_cm, settings)
     _flag_root_jumps(rows)
     for row in rows:
@@ -1442,6 +1546,8 @@ def track_growth(plate_id, seeds, germination, seed_measurements, frames, images
             row.lateral_root_count = len(masks[row.frame_idx][row.seed_id].laterals)
     if constrained:
         _enforce_root_growth(rows)
+    if crossing_observations is not None:
+        _estimate_root_crossings(rows, crossing_observations, settings['max_growth_mm_h'])
     if root_pixels is not None:
         for (frame_idx, sid), candidate in root_regions.items():
             root_pixels[frame_idx, sid] = traced_root_pixels(candidate, masks[frame_idx][sid], *pixel_scales[frame_idx])

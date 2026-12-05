@@ -1,5 +1,6 @@
 """Charts and group statistics for the two SPIRO assays."""
 
+import re
 from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -11,7 +12,7 @@ from matplotlib import colormaps
 from matplotlib.figure import Figure
 from scipy.stats import t, tukey_hsd
 
-from spiro_growth import SHOOT_CHLOROSIS_METRICS
+from spiro_growth import SHOOT_COLOUR_METRICS
 
 
 COLORS = ('#ee6960', '#55a7e1', '#79c754', '#efa343', '#b48adb',
@@ -29,6 +30,12 @@ _WHITE_EXPORT = ContextVar('white_chart_export', default=False)
 
 def group_colors(names):
     return {name: COLORS[i % len(COLORS)] for i, name in enumerate(sorted(set(names)))}
+
+
+def file_name(text):
+    """text made safe as a file name on every system; a slash becomes a dash ('Green/red' -> 'Green-red')."""
+    text = re.sub(r'[/\\]', '-', str(text))
+    return re.sub(r'[<>:"|?*\x00-\x1f]', '_', text).strip(' .') or '_'
 
 
 @contextmanager
@@ -91,8 +98,35 @@ def _legend(ax, **options):
         return legend
 
 
-def germination_figure(seeds_by_plate, germination, measurements, plate_id=None):
-    """Plot observed germination probability with censoring at each seed's last usable frame."""
+def germination_events(seeds_by_plate, germination, measurements, plate_id=None):
+    """Per group, (first usable hour, germination or last usable hour, germinated) of every tracked seed."""
+    return _germination_events(seeds_by_plate, germination, measurements, plate_id)[0]
+
+
+def germination_curves(seeds_by_plate, germination, measurements, plate_id=None):
+    """Observed germination (%) by group, censored at each seed's last usable frame.
+
+    Returns {group: (x, y, seeds_at)} for a post-step curve; seeds_at lists the seeds
+    behind each rise in the curve by its time.
+    """
+    events, seeds_at = _germination_events(seeds_by_plate, germination, measurements, plate_id)
+    curves = {}
+    for group, series in sorted(events.items()):
+        survival = 1.0
+        x, y = [min(start for start, _, _ in series)], [0.0]
+        for time in sorted({end for _, end, detected in series if detected}):
+            at_risk = sum(start <= time <= end for start, end, _ in series)
+            detected = sum(end == time and happened for _, end, happened in series)
+            survival *= 1 - detected / at_risk
+            x.append(time)
+            y.append(100 * (1 - survival))
+        x.append(max(end for _, end, _ in series))
+        y.append(y[-1])
+        curves[group] = x, y, seeds_at[group]
+    return curves
+
+
+def _germination_events(seeds_by_plate, germination, measurements, plate_id):
     events = defaultdict(list)
     seeds_at = defaultdict(lambda: defaultdict(list))
     for pid, seeds in seeds_by_plate.items():
@@ -115,31 +149,124 @@ def germination_figure(seeds_by_plate, germination, measurements, plate_id=None)
                 seeds_at[group][observed].append(
                     ('' if plate_id else f'{pid} · ') + f'{group} · seed {seed.get("group_num", sid)}'
                     + (f' · frame {frame + 1}' if frame is not None else ''))
-    if not events:
+    return events, seeds_at
+
+
+def _time_to(start, end, germinated, picks, of_germinated=True):
+    """Hours until each row of seed indices in picks reaches half germination; nan where it never does.
+
+    The curve is the Kaplan–Meier one of germination_curves: seeds enter at start and leave at end,
+    germinated or censored. With of_germinated (Coolbear T50) half means half of the curve's final level,
+    that is half of the seeds that germinate; otherwise half of all seeds.
+    """
+    grid = np.unique(np.concatenate([start, end]))
+    rounds, size = picks.shape
+    rows = np.repeat(np.arange(rounds), size)
+    entering, leaving, events = (np.zeros((rounds, len(grid))) for _ in range(3))
+    first, last = np.searchsorted(grid, start)[picks].ravel(), np.searchsorted(grid, end)[picks].ravel()
+    happened = germinated[picks].ravel()
+    np.add.at(entering, (rows, first), 1)
+    np.add.at(leaving, (rows, last), 1)
+    np.add.at(events, (rows[happened], last[happened]), 1)
+    at_risk = np.cumsum(entering, axis=1) - (np.cumsum(leaving, axis=1) - leaving)
+    hazard = np.divide(events, at_risk, out=np.zeros_like(events), where=at_risk > 0)
+    percent = 100 * (1 - np.cumprod(1 - hazard, axis=1))
+    final = percent[:, -1:]
+    target = final / 2 if of_germinated else np.full_like(final, 50.0)
+    reached = (percent >= target - 1e-9) & (final > 0)
+    return np.where(reached.any(axis=1), grid[reached.argmax(axis=1)], np.nan)
+
+
+def _holm(pvalues):
+    """Holm-adjusted p-values, in the given order."""
+    order = np.argsort(pvalues)
+    adjusted, running = np.empty(len(pvalues)), 0.0
+    for rank, index in enumerate(order):
+        running = max(running, min(1.0, (len(pvalues) - rank) * pvalues[index]))
+        adjusted[index] = running
+    return adjusted
+
+
+def germination_t50_table(events, rounds=2000, seed=0):
+    """One row per group: seed counts, final germination, Coolbear T50 with a bootstrap 95% CI, and T50 comparisons.
+
+    T50 (Coolbear et al. 1984) is the time to half of the seeds that germinate, read from the Kaplan–Meier
+    curve, so it measures speed apart from how many seeds germinate. Every pair of groups is compared with a
+    two-sided bootstrap test of the T50 difference (seeds resampled within each group, Holm-adjusted across
+    pairs); groups sharing a letter do not differ at alpha = 0.05. Groups without germination are not compared.
+    The time to 50% of all seeds is given too, for comparison with studies that use it.
+    """
+    rng = np.random.default_rng(seed)
+    estimates, boots, rows = {}, {}, []
+    for group in sorted(events):
+        start, end, germinated = (np.asarray(values) for values in zip(*events[group]))
+        start, end, germinated = start.astype(float), end.astype(float), germinated.astype(bool)
+        size, count = len(start), int(germinated.sum())
+        everyone = np.arange(size)[None]
+        estimates[group] = _time_to(start, end, germinated, everyone)[0]
+        boots[group] = _time_to(start, end, germinated, rng.integers(0, size, (rounds, size)))
+        # Resamples without a germinated seed have no T50 and are left out.
+        usable = boots[group][np.isfinite(boots[group])]
+        low, high = (np.quantile(usable, (.025, .975), method='inverted_cdf') if usable.size
+                     else (np.nan, np.nan))
+        rows.append({'group_name': group, 'seeds_analyzed': size, 'germinated': count,
+                     'ungerminated': size - count, 'final_germination_pct': round(100 * count / size, 1),
+                     't50_h': _hours(estimates[group]), 't50_95ci_low_h': _hours(low),
+                     't50_95ci_high_h': _hours(high),
+                     'time_to_50pct_of_all_seeds_h': _hours(
+                         _time_to(start, end, germinated, everyone, of_germinated=False)[0], 'not reached')})
+    compared = sorted(group for group in estimates if np.isfinite(estimates[group]))
+    pairs = list(combinations(compared, 2))
+    raw = []
+    for a, b in pairs:
+        difference = boots[a] - boots[b]
+        difference = difference[np.isfinite(difference)]
+        later, earlier = np.sum(difference > 0), np.sum(difference < 0)
+        ties = difference.size - later - earlier
+        raw.append(min(1.0, 2 * (min(later, earlier) + ties / 2 + 1) / (difference.size + 1)))
+    adjusted = dict(zip(pairs, _holm(np.asarray(raw)))) if pairs else {}
+    # Letters follow T50, so the earliest group gets 'a'.
+    ranked = sorted(compared, key=lambda group: (estimates[group], group))
+    letters = _compact_letters(ranked, [pair for pair, p in adjusted.items() if p < .05]) if pairs else {}
+    for row in rows:
+        group = row['group_name']
+        row['significance_letters'] = letters.get(group, '')
+        for other in sorted(events):
+            p = adjusted.get((group, other), adjusted.get((other, group)))
+            row[f'p_vs_{other}'] = '' if p is None else round(float(p), 4)
+    return rows
+
+
+def _hours(value, missing='no germination'):
+    return round(float(value), 2) if np.isfinite(value) else missing
+
+
+def germination_figure(seeds_by_plate, germination, measurements, plate_id=None, group=None):
+    """Plot observed germination probability with censoring at each seed's last usable frame.
+
+    plate_id limits it to one plate, group to one group (on every plate).
+    """
+    curves = germination_curves(seeds_by_plate, germination, measurements, plate_id)
+    if group is not None:
+        curves = {name: curve for name, curve in curves.items() if name == group}
+    if not curves:
         return None
 
-    title = f'Germination on {plate_id}' if plate_id else 'Germination across all groups'
+    if group is not None:
+        title = f'Germination for {group}'
+    else:
+        title = f'Germination on {plate_id}' if plate_id else 'Germination for all groups'
     fig, ax = _figure(title, 'Germinated (%)', 'Elapsed time (h)')
     palette = group_colors(seed.get('genotype') or 'Unassigned'
                            for seeds in seeds_by_plate.values() for seed in seeds)
-    first = min(start for series in events.values() for start, _, _ in series)
-    last = max(end for series in events.values() for _, end, _ in series)
-    for group, series in sorted(events.items()):
-        survival = 1.0
-        x, y = [min(start for start, _, _ in series)], [0.0]
-        for time in sorted({end for _, end, detected in series if detected}):
-            at_risk = sum(start <= time <= end for start, end, _ in series)
-            detected = sum(end == time and happened for _, end, happened in series)
-            survival *= 1 - detected / at_risk
-            x.append(time)
-            y.append(100 * (1 - survival))
-        x.append(max(end for _, end, _ in series))
-        y.append(y[-1])
+    first = min(x[0] for x, _, _ in curves.values())
+    last = max(x[-1] for x, _, _ in curves.values())
+    for group, (x, y, seeds_at) in curves.items():
         ax.step(x, y, where='post', label=group, color=palette[group], linewidth=2)
         # Each rise in the curve lists the seeds that germinated at that time.
         rises, labels = [], []
         for i in range(1, len(x) - 1):
-            names = seeds_at[group][x[i]]
+            names = seeds_at[x[i]]
             shown = names[:8] + ([f'… and {len(names) - 8} more'] if len(names) > 8 else [])
             rises.append(i)
             labels.append('\n'.join([f'{group} · {x[i]:.1f} h · {y[i]:.0f}% germinated', *shown]))
@@ -213,11 +340,6 @@ def _seed_series(items, value, time, key, *, excluded=None, keep_missing=False, 
     return _DaylightTracks(output, nights) if daylight_only else output
 
 
-def _growth_tracks(rows, metric):
-    return _seed_series(rows, lambda row: getattr(row, metric), lambda row: row.hours_since_germination,
-                        lambda row: (row.plate_id, row.group, row.seed_id))
-
-
 def _sample(times, values, gap, target, *, discrete=False):
     i = int(np.searchsorted(times, target))
     if discrete:
@@ -250,11 +372,6 @@ def _endpoint_observations(tracks, hour, *, discrete=False):
             value = _sample(times, values, gap, sample_hour, discrete=discrete)
             if value is not None:
                 yield key, value
-
-
-def _growth_grid(tracks):
-    last = max(x[-1] for x, _, _ in tracks.values())
-    return np.arange(0, last + 1e-6, max(1, int(np.ceil(last / 500))))
 
 
 def _change_grid(tracks, *, discrete=False):
@@ -302,22 +419,6 @@ def _group_curve_records(tracks, metric, groups):
     return records
 
 
-def growth_curve_statistics(rows):
-    groups = sorted({row.group for row in rows})
-    for metric in GROWTH_METRICS:
-        tracks = _growth_tracks(rows, metric)
-        if not tracks:
-            continue
-        grid = _growth_grid(tracks)
-        for group in groups:
-            count, mean, low, high = _group_curve(tracks, group, grid)
-            for hour, n, average, lower, upper in zip(grid, count, mean, low, high):
-                yield dict(metric=metric, group=group, hours_since_germination=float(hour), n=int(n),
-                           mean=float(average) if n else None,
-                           ci95_lower=float(lower) if n >= 2 else None,
-                           ci95_upper=float(upper) if n >= 2 else None)
-
-
 def _compact_letters(names, rejected):
     """Insert and absorb letters so every nonsignificant pair shares a letter."""
     columns = [frozenset(names)]
@@ -359,33 +460,12 @@ def _endpoint_hours(tracks, *, discrete=False):
     return range(24, int(last + margin) + 1, 24)
 
 
-def endpoint_statistics(rows):
-    return _endpoint_statistics(lambda metric: _growth_tracks(rows, metric),
-                                sorted({r.group for r in rows}), 'hours_since_germination')
-
-
-def _endpoint_statistics(tracks_for, groups, time_key):
-    output = []
-    by_metric = {metric: tracks_for(metric) for metric in GROWTH_METRICS}
-    hours = sorted({hour for tracks in by_metric.values() for hour in _endpoint_hours(tracks)})
-    for metric, tracks in by_metric.items():
-        for hour in hours:
-            samples = {group: _group_samples(tracks, group, hour) for group in groups}
-            ranked = sorted((g for g in groups if samples[g].size), key=lambda g: (-samples[g].mean(), g))
-            letters = tukey_letters({group: samples[group] for group in ranked})
-            for group, values in samples.items():
-                n = len(values)
-                output.append(dict(metric=metric, **{time_key: hour}, group=group, n=n,
-                                   mean=float(values.mean()) if n else None,
-                                   std_dev=float(values.std(ddof=1)) if n >= 2 else None,
-                                   tukey_hsd_cld=letters.get(group, '')))
-    return output
 
 
 def endpoint_figure(stats, metric, time_key='hours_since_germination', labels=GROWTH_METRICS,
                     time_label='Hours since germination', order=None, *, unit='seedlings', scope=''):
     title = f'{labels[metric]} · Mean ± SD of {unit}\nTukey HSD within each time point (α = 0.05)'
-    if metric in SHOOT_CHLOROSIS_METRICS:
+    if metric in SHOOT_COLOUR_METRICS:
         title += '\nNight endpoints use the closest daylight frame'
     if scope:
         title += f'\n{scope}'

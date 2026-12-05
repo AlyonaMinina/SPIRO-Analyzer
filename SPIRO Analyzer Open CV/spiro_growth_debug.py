@@ -50,18 +50,32 @@ def _instance_mask(shape, scale, overlay):
     return mask
 
 
-def write_growth_debug(path, rows, plates, load_image, px_per_cm):
-    """Write all trace vectors plus aligned, native-resolution examples."""
+def _plate_records(rows, pid):
+    records = {}
+    for row in rows:
+        if row.plate_id == pid:
+            records.setdefault(row.frame_idx, []).append(row)
+    return records
+
+
+def growth_debug_steps(rows, plates):
+    """How many times write_growth_debug calls progress: once per sampled frame, the slow part."""
+    return sum(len(_sample_frames(_plate_records(rows, pid))) for pid in plates)
+
+
+def write_growth_debug(path, rows, plates, load_image, px_per_cm, progress=None):
+    """Write all trace vectors plus aligned, native-resolution examples.
+
+    progress() is called after each sampled frame's image and masks are written.
+    """
+    progress = progress or (lambda: None)
     manifest = {'format': 'SPIRO_growth_debug_v1', 'px_per_cm': px_per_cm,
                 'mask_labels': MASK_LABELS, 'coordinates': 'x, y in display pixels',
                 'reference_images': 'Lossless analysis inputs for sampled frames',
                 'plates': {}}
     with ZipFile(path, 'w', compression=ZIP_DEFLATED, compresslevel=3) as archive:
         for pid, (frames, drift, overlays) in plates.items():
-            records = {}
-            for row in rows:
-                if row.plate_id == pid:
-                    records.setdefault(row.frame_idx, []).append(row)
+            records = _plate_records(rows, pid)
             samples = _sample_frames(records)
             reference = frames[drift.reference_idx] if drift is not None else frames[0]
             preview = load_image(reference, drift)
@@ -99,4 +113,6 @@ def write_growth_debug(path, rows, plates, load_image, px_per_cm):
                         name = f'{stem}_seed_{row.seed_id}_mask.png'
                         _write_png(archive, name, _instance_mask(image.shape[:2], scale, mask))
                         seed_info['mask'] = name
+                if idx in samples:
+                    progress()
         archive.writestr('manifest.json', json.dumps(manifest, separators=(',', ':')))

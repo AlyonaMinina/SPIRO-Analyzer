@@ -1,12 +1,14 @@
 """Analysis and chart helpers for the separate SPIRO v2 growth assays."""
 
+import re
+
 import numpy as np
 from matplotlib.ticker import MaxNLocator
 
 from spiro_charts import (GROWTH_METRICS, LATERAL_ROOT_COUNT, _change_grid, _chart_foreground, _endpoint_hours,
                           _endpoint_observations, _figure, _group_curve, _group_curve_records, _growth_measurement_excluded,
                           _legend, _seed_series, add_hover, group_colors, tukey_letters, value_text)
-from spiro_growth import SHOOT_CHLOROSIS, SHOOT_CHLOROSIS_BLUE, SHOOT_CHLOROSIS_METRICS
+from spiro_growth import SHOOT_GREEN_RED, SHOOT_GREEN_BLUE, SHOOT_COLOUR_METRICS
 
 
 ROOT_METRICS = {key: GROWTH_METRICS[key] for key in
@@ -14,8 +16,9 @@ ROOT_METRICS = {key: GROWTH_METRICS[key] for key in
 ROOT_METRICS[LATERAL_ROOT_COUNT] = 'Lateral root count'
 SHOOT_METRICS = {
     'shoot_area_um2': 'Total projected shoot area (µm²)',
-    SHOOT_CHLOROSIS: 'Chlorosis (Normalize to R)',
-    SHOOT_CHLOROSIS_BLUE: 'Chlorosis (Normalize to B)',
+    # Neutral names: a lower ratio can mean chlorosis, anthocyanins or senescence (see the Info tab).
+    SHOOT_GREEN_RED: 'Green/red ratio',
+    SHOOT_GREEN_BLUE: 'Green/blue ratio',
 }
 ROOT_TOTAL_COMPONENTS = {
     'root_length_cm': 'Primary roots',
@@ -88,38 +91,101 @@ def track_identities(records):
     return identities
 
 
-def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *, metric=None, identities=None):
-    """identities from track_identities() adds seedling and frame hover labels to plate charts."""
-    groups = sorted(set(groups) | {group for _, group, _ in tracks})
-    colors = group_colors(groups)
-    title = f'{plate} · Individual seedlings' if plate else 'All groups · Mean and 95% CI (band for n ≥ 3)'
+def metric_name(label):
+    """A metric label without its unit, for titles and file names: 'Total root length (cm)' -> 'Total root length'."""
+    return re.sub(r' \((?:cm|mm|µm²|cm²|px)\)$', '', label)
+
+
+def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *,
+                metric=None, identities=None, estimates=None, group=None, colors=None):
+    """Individual seedlings of one plate (plate) or of one group on every plate (group), else group means.
+
+    identities from track_identities() adds seedling and frame hover labels to seedling charts. colors
+    (group -> colour) fixes the group colours and keeps groups in the order given, as Combined analysis does.
+    """
+    estimates = estimates or {}
+    if colors is None:
+        groups = sorted(set(groups) | {group for _, group, _ in tracks} | {group for _, group, _ in estimates})
+    else:
+        groups = [group for group in groups if group in colors]
+    chosen = colors
+    name = metric_name(label)
     discrete = metric == LATERAL_ROOT_COUNT
-    if discrete and not plate:
-        title = 'All groups · Totals among seedlings with usable counts'
+    seedlings = bool(plate) or group is not None
+    if plate:
+        title = f'{plate} · Individual seedlings'
+        colors = group_colors(groups)
+
+        def shown(pid, grp):
+            return pid == plate
+
+        def series(pid, grp):       # the line colour and legend entry
+            return grp
+    elif group is not None:
+        title = f'{name} for {group} · Individual seedlings'
+        colors = group_colors({pid for pid, grp, _ in (*tracks, *estimates) if grp == group})
+
+        def shown(pid, grp):
+            return grp == group
+
+        def series(pid, grp):
+            return pid
+    elif discrete:
+        title = f'{name} for all groups · Totals among seedlings with usable counts'
         label = 'Lateral roots per group'
+        colors = chosen or group_colors(groups)
+    else:
+        title = f'{name} for all groups · Mean and 95% CI (band for n ≥ 3)'
+        colors = chosen or group_colors(groups)
     if scope:
         title += f'\n{scope}'
     figure, ax = _figure(title, label, f'Hours {normalization.lower()}')
-    if plate:
+    if seedlings:
         labeled = set()
-        for (pid, group, sid), (x, y, gap) in sorted(tracks.items()):
-            if pid != plate:
+        for (pid, grp, sid), (x, y, gap) in sorted(tracks.items()):
+            if not shown(pid, grp):
                 continue
+            key = series(pid, grp)
+            who = grp if plate else f'{grp} · {pid}'
             measured = np.isfinite(y)
             if identities is not None:
                 number, frames = identities.get((pid, sid), (sid, {}))
                 add_hover(ax, x[measured], y[measured],
-                          (f'{group} · seedling {number} · frame {frames.get(hour, "?")}\n'
+                          (f'{who} · seedling {number} · frame {frames.get(hour, "?")}\n'
                            f'{hour + 0:.1f} h · {label}: {value_text(value)}'
                            for hour, value in zip(x[measured], y[measured])))
             breaks = np.flatnonzero((np.diff(x) > gap) | ~measured[:-1] | ~measured[1:]) + 1
             for xs, ys in zip(np.split(x, breaks), np.split(y, breaks)):
                 if not np.isfinite(ys[0]):
                     continue
-                ax.plot(xs, ys, color=colors[group], label=group if group not in labeled else None,
+                ax.plot(xs, ys, color=colors[key], label=key if key not in labeled else None,
                         marker='.' if len(xs) == 1 else None, linewidth=1.5,
                         drawstyle='steps-post' if discrete else 'default')
-                labeled.add(group)
+                labeled.add(key)
+        labeled_estimates = False
+        for key, (x, y, gap) in sorted(estimates.items()):
+            pid, grp, _ = key
+            if not shown(pid, grp):
+                continue
+            points = np.flatnonzero(np.isfinite(y))
+            breaks = np.flatnonzero((np.diff(points) > 1) | (np.diff(x[points]) > gap)) + 1
+            for indices in np.split(points, breaks):
+                if not indices.size:
+                    continue
+                xs, ys = x[indices], y[indices]
+                plot_x, plot_y = xs, ys
+                if key in tracks:
+                    measured_x, measured_y, _ = tracks[key]
+                    previous = np.searchsorted(measured_x, xs[0]) - 1
+                    if previous >= 0 and np.isfinite(measured_y[previous]) and xs[0] - measured_x[previous] <= gap:
+                        plot_x, plot_y = np.r_[measured_x[previous], xs], np.r_[measured_y[previous], ys]
+                ax.plot(plot_x, plot_y, '--', color=colors[series(pid, grp)], linewidth=1.5, marker='o',
+                        markevery=range(len(plot_x) - len(xs), len(plot_x)), markersize=4, markerfacecolor='none',
+                        label='Estimated crossing' if not labeled_estimates else None)
+                add_hover(ax, xs, ys, (f'{grp if plate else f"{grp} · {pid}"} · {hour + 0:.1f} h\n'
+                                       f'Estimated crossing · {label}: {value_text(value)}'
+                                       for hour, value in zip(xs, ys)))
+                labeled_estimates = True
     elif tracks:
         grid = _change_grid(tracks, discrete=discrete)
         for group in groups:
@@ -155,8 +221,18 @@ def assay_tracks(records, metric):
     return _seed_series((r for r in records if r['hours_from_reference'] is not None),
                         lambda r: r[metric], lambda r: r['hours_from_reference'],
                         lambda r: (r['plate_id'], r['group'], r['seed_id']),
-                        excluded=lambda r: _growth_measurement_excluded(r, metric),
-                        keep_missing=metric == LATERAL_ROOT_COUNT, daylight_only=metric in SHOOT_CHLOROSIS_METRICS)
+                        excluded=lambda r: _growth_measurement_excluded(r, metric)
+                        or (metric in ROOT_METRICS and r.get('root_overlap') is True and r[metric] is None),
+                        keep_missing=metric == LATERAL_ROOT_COUNT, daylight_only=metric in SHOOT_COLOUR_METRICS)
+
+
+def assay_crossing_estimates(records, metric):
+    if metric not in ROOT_TOTAL_COMPONENTS and metric != 'total_root_length_cm':
+        return {}
+    return _seed_series((r for r in records if r['hours_from_reference'] is not None),
+                        lambda r: r.get(f'estimated_{metric}'), lambda r: r['hours_from_reference'],
+                        lambda r: (r['plate_id'], r['group'], r['seed_id']),
+                        excluded=lambda r: _growth_measurement_excluded(r, metric), keep_missing=True)
 
 
 def assay_statistics(tracks, metric, groups=()):
