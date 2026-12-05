@@ -14,7 +14,7 @@ New to SPIRO Analyzer? Install it as described under "How to start SPIRO Analyze
 <summary> Before you start: which folder to open </summary>
 <br>
 
-SPIRO Analyzer opens the experiment folder that SPIRO creates. Inside it there is one folder per plate, named plate1, plate2 and so on, each holding that plate's images:
+SPIRO Analyzer opens the experiment folder that SPIRO creates. It needs the experiment folder containing all SPIRO images for the selected experiment. Inside it there is one folder per plate, named plate1, plate2 and so on, each holding that plate's images:
 
     My experiment            <- open this folder
     ├── plate1
@@ -406,5 +406,5 @@ Inside each save, the folder Session parameters holds the settings used, so the 
    pointing at the new "SPIRO Analyzer Open CV" folder: a new version may need new packages.
 3. Start SPIRO Analyzer from the new folder (step 3). You can delete the old folder.
 
-Your analyses are not lost: they are saved inside each experiment folder, not in the SPIRO Analyzer folder.
+Your previous analyses are not lost: all analyses are saved inside the corresponding experiment folder, not in the SPIRO Analyzer folder.
 </details>
