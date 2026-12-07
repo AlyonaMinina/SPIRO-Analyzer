@@ -38,14 +38,14 @@ A ROI (region of interest) is a rectangle you draw on a plate around the seeds o
 1. **Open the experiment.** In the Image preparation tab, click "Open experiment" and choose the experiment folder. Wait until the bar at the bottom of the window is full: the images are being loaded.
 2. **Check the scale.** Under Scale calibration, check that the line lies along the scale bar on the plate. If not, move its ends and click "Apply". All lengths and areas depend on this.
 3. **Correct for drift (recommended).** Plates can shift slightly during a long time-lapse. Click "Run drift correction", compare the original and corrected images, and tick "Use corrected data for analysis" if the corrected images look steadier.
-4. **Track germination.** In the Seed germination tab:
+4. **Germination assay.** In the Seed germination tab:
    - select a plate;
    - click and drag on the plate to draw a ROI around each group's seeds; double-click a group in the list to give it a name;
    - click "Detect seeds" and check that every seed is found;
    - click "Track germination".
    
    Repeat for the other plates. The results are saved automatically.
-5. **Track roots or shoots (optional).** In the Root system growth or Shoot system growth tab, select a plate. The groups from the germination tab appear by themselves; enlarge the rectangles if the roots or shoots grow beyond them. Choose the time point that counts as 0 h, then click "Track root systems" or "Track shoot systems".
+5. **Roots or shoots assays.** In the Root system growth or Shoot system growth tab, select a plate. The groups from the germination tab appear by themselves; enlarge the rectangles if the roots or shoots grow beyond them. Choose the time point that counts as 0 h, then click "Track root systems" or "Track shoot systems".
 6. **Look at the results.** In each tab, switch the menu above the plate image from "Plate preview" to a chart, for example "All groups" or "Live chart". Or open the Analysis folder inside the experiment folder (see "Where the results are saved" below).
 
 Tracking can take several minutes per plate. The bar at the bottom of the window shows the progress: the program has not frozen while it moves.
