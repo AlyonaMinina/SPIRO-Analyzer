@@ -4,7 +4,7 @@
 </h1>
 
 <br>
-A semi-automated software combining the previously separated ImageJ macro and R scripts of SPIRO assays into a single GUI that uses OpenCV.<br>
+A semi-automated software combining the previously separated <a href="https://github.com/jiaxuanleong/SPIRO.Assays">ImageJ macro and R scripts of SPIRO assays</a> into a single GUI that uses OpenCV. The new version extends SPIRO's capabilities to <b>comprehensive seed-to-seedling phenotyping</b>, encompassing seed germination, root growth and shoot growth assays. The root growth assay has been expanded from tracking only the primary root to measuring primary, lateral and adventitious root lengths, as well as total root system length and the number of non-primary roots for each seedling. Furthermore, the new root and shoot growth assays support normalization of growth measurements to a user-defined frame in the time-lapse sequence, enabling accurate, automated growth quantification in experiments initiated after seed germination or in cases where germination could not be detected due to technical issues (e.g. scratches on the agar surface). All assays provide quantitative outputs in the form of CSV files, line and bar charts, and live charts displaying quantitative measurements alongside time-lapse images with segmentation masks.<br>
 <br>
 The Info tab in SPIRO Analyzer explains in more detail how each measurement is made, with links to the relevant papers.<br>
 <br>
