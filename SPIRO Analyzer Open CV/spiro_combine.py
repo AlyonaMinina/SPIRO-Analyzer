@@ -192,7 +192,9 @@ def load_source(save, assay):
         path = next((path for path in (save / folder / file, save / file) if path.exists()), None)
         if path is not None:
             # Older saves name the column group.
-            measurements[normalization] = pd.read_csv(path).rename(columns={'group_name': 'group'})
+            table = pd.read_csv(path).rename(columns={'group_name': 'group'})
+            table['group'] = _with_condition(table['group'].astype(str), table)
+            measurements[normalization] = table
     if not measurements:
         raise ValueError(f'{save.name} has no {slug} measurement files.')
     rows = measurements.get(SINCE_FRAME, next(iter(measurements.values())))
@@ -207,6 +209,15 @@ def load_source(save, assay):
     return Source(save, name, seeds, measurements, settings)
 
 
+def _with_condition(groups, table):
+    """Group names with the condition from the table's condition column, if it has one: 'Col-0 · Drought'.
+    Saves that keep conditions apart from group names so stay apart here; rename the groups to pool them."""
+    if 'condition' not in table:
+        return groups
+    condition = table['condition'].fillna('').astype(str).str.strip()
+    return groups.where(condition == '', groups + ' · ' + condition)
+
+
 def _load_germination(save, session):
     times_path, measured_path = save / GERMINATION_PER_SEED, save / 'seed_measurements.csv'
     if not times_path.exists():
@@ -214,6 +225,8 @@ def _load_germination(save, session):
     if not times_path.exists() or not measured_path.exists():
         raise ValueError(f'{save.name} has no germination result files.')
     times = pd.read_csv(times_path).rename(columns={'genotype': 'group_name'})   # older saves say genotype
+    if 'excluded' in times:     # seeds left out of the analysis in the seed table
+        times = times[~times['excluded'].astype(str).str.lower().isin(('true', '1', '1.0'))]
     measured = pd.read_csv(measured_path)
     usable = measured[measured['area_px'].notna()]
     spans = usable.groupby(['plate_id', 'seed_id'])['elapsed_h'].agg(start_h='min', end_h='max').reset_index()
@@ -222,7 +235,7 @@ def _load_germination(save, session):
     germinated = seeds['germinated'].astype(str).str.lower().isin(('true', '1', '1.0'))
     seeds = pd.DataFrame({
         'plate_id': seeds['plate_id'], 'seed_id': seeds['seed_id'],
-        'group': seeds['group_name'].fillna('').replace('', 'Unassigned'),
+        'group': _with_condition(seeds['group_name'].fillna('').replace('', 'Unassigned'), seeds),
         'start_h': seeds['start_h'], 'end_h': seeds['end_h'],
         'germinated': germinated & reported.notna(),
         'germination_h': reported.where(germinated),

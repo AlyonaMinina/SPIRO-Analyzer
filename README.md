@@ -41,6 +41,7 @@ A ROI (region of interest) is a rectangle you draw on a plate around the seeds o
 4. **Germination assay.** In the Seed germination tab:
    - select a plate;
    - click and drag on the plate to draw a ROI around each group's seeds; double-click a group in the list to give it a name;
+   - if the plates differ in treatment but share group names (for example the same genotypes on one plate per treatment), tick "Indicate condition separately from the group name". A Condition column appears beside the group names: click a group's Condition, type a condition or pick one used before, and press Enter. Groups on the plate without a condition take it too. Charts then show one panel per condition, and groups are compared within each condition;
    - click "Detect seeds" and check that every seed is found;
    - click "Track germination".
    
@@ -110,7 +111,7 @@ SPIRO Analyzer compares each seed perimeter to its early baseline. It looks for 
 
 **How to read the results**
 <br>
-The germination table reports the confirmed frame and elapsed hours. The curves show the estimated percentage germinated over time. Seeds without a detected event contribute through their last usable frame. The seed measurements CSV includes contour area in cm² and perimeter in cm when calibrated.
+The germination table reports the confirmed frame and elapsed hours. The curves show the estimated percentage germinated over time. Seeds without a detected event contribute through their last usable frame. The seed measurements CSV includes contour area in cm² and perimeter in cm when calibrated. In the Seed table, untick "Include" to leave a seed out of the curves, T50 and statistics; the saved per-seed file keeps it, marked excluded.
 
 **Final germination and T50**
 <br>
@@ -178,7 +179,7 @@ Plays the plate time-lapse beside a growth chart of one measurement. "Export GIF
 
 **Review and save results**
 <br>
-Use Measurements to inspect flagged values, jump to the source frame, or exclude a row or individual measurement. Tracking saves results for the plates processed so far. Use "Save results" after editing the time reference or exclusions to update the CSVs and charts.
+Measurements lists the seedlings of the plate with their group, condition and number. Untick "Include" to leave a seedling out of every measurement, chart and statistic of this tab, for example a plant that touches the plate edge or another plant. Tracking saves results for the plates processed so far. Use "Save results" after editing the time reference or the seedling selection to update the CSVs and charts.
 <br>
 
 **Troubleshooting**
@@ -188,15 +189,15 @@ Try a change with "Apply to current frame" on a few typical frames (a day and a 
 - Dust and small specks join the traces: raise "Remove specks smaller than".
 - Uneven lighting leaves dark or bright patches in the mask: in Advanced settings, try the other Background method, or change Background scale or Rolling ball radius (smaller follows local shading, larger only broad shading). Rough mask edges: raise Root edge smoothing.
 - Root length drops or jumps between frames: keep "Apply time-lapse constraints" ticked. If a fast-growing root is cut short, raise Maximum root growth; if a crossing root is added to the tip, lower it.
-- After a gap in imaging the root keeps its earlier length for a few frames: it moved farther than twice its usual tolerance, and the new trace replaces it after "Keep lateral/adventitious roots seen in" frames. Growth over the whole gap is allowed, so no setting needs to change; exclude those few frames in Measurements if needed.
+- After a gap in imaging the root keeps its earlier length for a few frames: it moved farther than twice its usual tolerance, and the new trace replaces it after "Keep lateral/adventitious roots seen in" frames. Growth over the whole gap is allowed, so no setting needs to change.
 - The upper root moves with the shoot and the trace restarts from the wrong place: raise "Upper root moved by the shoot". New growth of wavy, curling or agravitropic tips is not followed: raise Growing tip zone, the part near the tip that may change course between frames.
 - The primary root runs into a lateral that lies alongside it: tick "Use lateral roots as landmarks for the primary root".
-- A leaf droops onto the upper root: check where the trace starts in those frames. A leaf that tints the root green can move the start below the true root/shoot border, so the primary is too short from then on; exclude the primary length for those frames in Measurements.
+- A leaf droops onto the upper root: check where the trace starts in those frames. A leaf that tints the root green can move the start below the true root/shoot border, so the primary is too short from then on; if it stays wrong, leave that seedling out in Measurements.
 - Short false laterals appear and vanish: raise "Keep lateral/adventitious roots seen in" or "Laterals must grow in their first 24 h". Background near the primary tip is counted as laterals: raise "No new laterals near the primary tip". Real laterals are removed (short or slow roots, mutants, laterals close to the tip): lower these settings or set them to Off. A primary that has stopped growing keeps laterals up to its tip without any change.
-- A root from the crown is counted as adventitious in some frames and lateral in others: it can join the primary at the crown in one frame and lower down in another. Compare total root length, which includes both, or check both columns in Measurements.
+- A root from the crown is counted as adventitious in some frames and lateral in others: it can join the primary at the crown in one frame and lower down in another. Compare total root length, which includes both, or check both columns in the saved measurements.
 - Night frames lack lengths while day frames are fine: tick "Fill night gaps between measured frames" and compare the results with and without it.
 - The total length should leave out a root category: change "Include in total" and click "Recalculate total length"; no new tracking is needed.
-- Single values are wrong: use "Review flagged" in Measurements, jump to the frame with "Show frame", and exclude the row or untick "Include value" for one measurement. Trim the frame range to leave out frames after the roots reach the plate edge or each other.
+- One seedling is measured wrongly throughout: untick its "Include" in Measurements. Trim the frame range to leave out frames after the roots reach the plate edge or each other.
 - Curves start at different times: change the time reference. "Save masks for debugging" shows what was segmented in each frame.
 </details>
 
@@ -244,7 +245,7 @@ Plays the plate time-lapse beside a growth chart of one measurement. "Export GIF
 
 **Review and save results**
 <br>
-Use Measurements to review tracking status, jump to a frame, or exclude a row. Results include per-seedling data, group summaries and the available charts.
+Measurements lists the seedlings of the plate; untick "Include" to leave a seedling out of every measurement, chart and statistic of this tab. Results include per-seedling data, group summaries and the available charts.
 <br>
 
 **Troubleshooting**
@@ -253,7 +254,7 @@ Check a change with "Apply to current frame" on a day and a night frame before t
 - Pale, yellowing or purple leaves are left out of the shoot: move Green tissue sensitivity towards Pale or yellowing. Agar, algae or reflections are counted as shoot: move it towards Clearly green.
 - Shoot outlines are too small or too large overall: change Mask sensitivity.
 - Small specks are added to the area: raise "Remove specks smaller than".
-- Area jumps when leaves of neighbouring seedlings touch: check those frames in Measurements and exclude them, or trim the frame range.
+- Area jumps when leaves of neighbouring seedlings touch: trim the frame range, or leave those seedlings out in Measurements.
 - Colour ratios differ between experiments: compare groups within an experiment, as lighting and camera settings change the values.
 - Curves start at different times: change the time reference. "Save masks for debugging" shows what was segmented in each frame.
 </details>
@@ -288,6 +289,7 @@ For roots and shoots, choose the time reference the experiments were saved with.
 - An experiment is missing from the list of results: save its results in the germination, root or shoot tab first, then add it with "Add experiment…". "Use results from" picks an earlier save; the newest is used otherwise.
 - An experiment is left out with a warning: it was saved with another time reference. Change "Time measured from", or save it again with the matching reference in the root or shoot tab.
 - The same treatment appears as separate groups: give the groups the same combined name with "Rename…". Use "Exclude" for plates or groups that should not be compared.
+- Groups appear as "group · condition": the experiment was saved with conditions kept apart from group names, so conditions are not pooled. Rename them to pool them.
 - Curves end at different times: tick "Limit to the shortest time-lapse".
 - p-values look too small when whole plates were treated: compare using Plate averages.
 - Change the order and colours of groups in "Chart order and colours". "Load recipe…" reopens a saved comparison.

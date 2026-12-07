@@ -178,6 +178,66 @@ def detect_seeds_in_roi(img: np.ndarray, roi: Tuple,
     return seeds
 
 
+# Display pixels: a shoot-less anchor this far above or below every plant with a shoot or seed is not a seedling.
+BARE_ANCHOR_ROW = 12
+# Display pixels: shoot-coloured specks smaller than this are not shoot tissue.
+SHOOT_SPECK_PX = 4
+# LAB lightness: marks this much darker than the plate around them are ink (plants and seeds: at most ~10 darker).
+INK_DARKNESS = 40
+
+
+def _stem_tops(plant, green, rows, cols, depth=6, widest=8, apart=4):
+    """Where each stem (hypocotyl or root) leaves a band of green tissue, in crop coordinates.
+
+    A row depth pixels below the band crosses the stem of every seedling whose leaves are in the band,
+    also when the leaves of neighbouring seedlings touch. Each thin crossing is followed up the plant
+    to the first row beside green tissue. Crossings wider than widest are leaves or roots running
+    sideways, not stems. Stems that lead to the same place (a root and its branch) are one seedling.
+    """
+    row = int(rows.max()) + depth
+    if row >= plant.shape[0]:
+        return []
+    left, right = max(0, int(cols.min()) - 3), min(plant.shape[1], int(cols.max()) + 4)
+    xs = np.flatnonzero(plant[row, left:right] & ~green[row, left:right]) + left
+    if not xs.size:
+        return []
+    tops = []
+    for run in np.split(xs, np.flatnonzero(np.diff(xs) > 2) + 1):
+        if len(run) > widest:
+            continue
+        x, y = float(run.mean()), row
+        while y > 0:
+            window = slice(max(0, int(round(x)) - 2), int(round(x)) + 3)
+            if green[y - 1, window].any():
+                break
+            above = np.flatnonzero(plant[y - 1, window])
+            if not above.size:
+                break
+            x, y = window.start + float(above.mean()), y - 1
+        if _passes_above(plant & ~green, x, y, int(rows.min()) - 2):
+            continue
+        if not cols.min() <= x <= cols.max():
+            # The root leaves the shoot sideways: anchor at the lowest shoot tissue nearest to it.
+            low = cols[rows >= rows.max() - 1]
+            nearest = low[np.argmin(np.abs(low - x))]
+            x, y = float(low[np.abs(low - nearest) <= 3].mean()), int(rows.max())
+        if not any(abs(x - tx) <= apart and abs(y - ty) <= apart for tx, ty in tops):
+            tops.append((x, y))
+    return tops
+
+
+def _passes_above(stem, x, y, top):
+    """True when the stem pixels lead on up from (x, y) beside the shoot to above row top: a root from a
+    plant farther up passing the leaves, not a stem that ends in them."""
+    while y > top:
+        window = slice(max(0, int(round(x)) - 2), int(round(x)) + 3)
+        above = np.flatnonzero(stem[y - 1, window])
+        if not above.size:
+            return False
+        x, y = window.start + float(above.mean()), y - 1
+    return True
+
+
 def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> List[dict]:
     """Anchor points for seedlings that may already have roots and shoots.
 
@@ -207,12 +267,47 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
     plant = cv2.morphologyEx(plant.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(plant)
     colored = np.bincount(labels[tissue], minlength=count) >= 4
-    _, _, widths, heights, areas = stats.T
+    leaves = cv2.morphologyEx(tissue.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
+    lefts, tops_, widths, heights, areas = stats.T
     root_like = (heights >= 12) & (widths <= heights) & (areas >= 1.3 * heights)
+    # The plate rim, the holder or a label reflection reaches out of the padded group on two sides or more;
+    # a plant at most on one (a root growing past the bottom of a group).
+    sides = ((lefts == 0).astype(int) + (tops_ == 0) + (lefts + widths == plant.shape[1])
+             + (tops_ + heights == plant.shape[0]))
+    colored &= sides < 2
+    root_like &= sides < 2
+    # Pen marks on the plate: the clear plate between dark strokes stands out against a background darkened by
+    # the ink and looks like a pale upright structure. Plants are at most slightly darker than the plate nearby.
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB)[:, :, 0]
+    ink = gray.astype(np.int16) < cv2.medianBlur(gray, 31).astype(np.int16) - INK_DARKNESS
+    near_ink = cv2.dilate(ink.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    inked = np.bincount(labels[near_ink], minlength=count) >= 4
+    inked[0] = False
+    colored &= ~inked
+    root_like &= ~inked
     # A compact daytime anchor needs seed or shoot colour. Pale seedlings can
     # still be located by a substantial descending root.
-    anchors = []
-    claimed = {}
+    shoots = green | leaves
+    # A speck of shoot colour on a pale root (root hairs, a bend catching the light) is not a leaf. Left in,
+    # it extends the shoot band down the root, and the anchor lands there instead of at the hypocotyl.
+    _, pieces, sizes, _ = cv2.connectedComponentsWithStats(shoots.astype(np.uint8), connectivity=8)
+    speck = sizes[:, cv2.CC_STAT_AREA] < SHOOT_SPECK_PX
+    speck[0] = False
+    shoots &= ~speck[pieces]
+    stems = {}
+
+    def stems_of(index):
+        """Stem tops below the upper shoot tissue of one plant component."""
+        if index not in stems:
+            component = labels == index
+            ys, xs = np.nonzero(component & shoots)
+            edges = np.flatnonzero(np.diff(ys) > 18) + 1
+            stems[index] = (_stem_tops(component, shoots, np.split(ys, edges)[0], np.split(xs, edges)[0])
+                            if len(ys) >= 4 else [])
+        return stems[index]
+
+    anchors, bare = [], []
+    claimed, near = {}, {}
     for seed in seeds:
         sx, sy = round(seed['cx']) - x0, round(seed['cy']) - y0
         if not (0 <= sy < plant.shape[0] and 0 <= sx < plant.shape[1]):
@@ -220,20 +315,32 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
         index = labels[sy, sx]
         if index and (colored[index] or root_like[index]
                       or (mode == 'night' and seed['area_px'] >= 12)):
+            # A seed sits on its own root, so a stem leads up to it. A compact blob that no stem
+            # leads to, in a plant with stems, is a cotyledon: the stems anchor that plant.
+            tops = stems_of(index) if mode != 'night' else []
+            if tops and not any(np.hypot(tx - sx, ty - sy) <= 6 for tx, ty in tops):
+                continue
             anchors.append(seed)
             claimed.setdefault(index, []).append(seed['cy'] - y0)
-    seeds = anchors
+            near.setdefault(index, []).append((sx, sy))
+    seeds, from_seeds = anchors, list(anchors)
     for i in range(1, count):
         _, _, width, height, area = stats[i]
         if area < 12 or max(width, height) < 8 or area > 0.25 * plant.size:
             continue
         if not (colored[i] or root_like[i]):
             continue
+        if i in near:
+            # Seeds anchor this plant; a stem that leads to none of them is a touching neighbour.
+            for tx, ty in (stems_of(i) if mode != 'night' else []):
+                if not any(np.hypot(tx - sx, ty - sy) <= 6 for sx, sy in near[i]):
+                    seeds.append({'cx': float(x0 + tx), 'cy': float(y0 + ty), 'diameter_px': 4.0,
+                                  'area_px': float(area)})
         component = labels == i
-        ys, xs = np.nonzero(component & green)
-        # A root from farther above can pass a lower crown and close the gap
-        # between the plants at preview resolution. Keep widely separated
-        # bands of green tissue as distinct crown candidates.
+        # Shoot tissue: green, or in pale and hazy images the leaf colour. A root from farther above
+        # can pass a lower crown and close the gap between the plants at preview resolution. Keep
+        # widely separated bands of shoot tissue as distinct crown candidates.
+        ys, xs = np.nonzero(component & shoots)
         edges = np.flatnonzero(np.diff(ys) > 18) + 1
         bands = [(rows, cols) for rows, cols in zip(np.split(ys, edges), np.split(xs, edges)) if len(rows) >= 4]
         if not bands:
@@ -242,7 +349,7 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
             ys, xs = np.nonzero(component)
             row = ys.min()
             ax, ay = xs[ys <= row + 1].mean(), row + 1
-            seeds.append({'cx': float(x0 + ax), 'cy': float(y0 + ay), 'diameter_px': 4.0, 'area_px': float(area)})
+            bare.append({'cx': float(x0 + ax), 'cy': float(y0 + ay), 'diameter_px': 4.0, 'area_px': float(area)})
             continue
 
         if len(bands) == 1 and i in claimed:
@@ -250,9 +357,29 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
         for rows, cols in bands:
             if any(rows[0] - 9 <= sy <= rows[-1] + 9 for sy in claimed.get(i, ())):
                 continue
-            ay = rows[-1]
-            ax = cols[rows >= ay - 1].mean()
-            seeds.append({'cx': float(x0 + ax), 'cy': float(y0 + ay), 'diameter_px': 4.0, 'area_px': float(area)})
+            # One anchor per stem: the leaves of neighbouring seedlings can touch and form one band.
+            tops = _stem_tops(component, shoots, rows, cols)
+            if not tops:
+                ay = rows[-1]
+                tops = [(cols[rows >= ay - 1].mean(), ay)]
+            for ax, ay in tops:
+                seeds.append({'cx': float(x0 + ax), 'cy': float(y0 + ay), 'diameter_px': 4.0,
+                              'area_px': float(area)})
+    # A pale structure without seed or shoot, or a seed-sized blob without a stem, is a seedling while the
+    # group shows no shoots (germinating seeds), or when it lies level with the plants that have them.
+    # Elsewhere it is a scratch, a rim reflection or a stray root.
+    def stemmed(s):
+        """A stem leads down from this plant's shoot tissue (a seed alone has none)."""
+        return mode != 'night' and bool(stems_of(
+            labels[min(round(s['cy']) - y0, plant.shape[0] - 1), min(round(s['cx']) - x0, plant.shape[1] - 1)]))
+
+    rows = [s['cy'] for s in seeds if stemmed(s)]
+
+    def in_row(s):
+        return mode == 'night' or not rows or any(abs(s['cy'] - cy) <= BARE_ANCHOR_ROW for cy in rows)
+
+    seeds = [s for s in seeds if in_row(s) or not any(s is f for f in from_seeds) or stemmed(s)]
+    seeds += [b for b in bare if in_row(b)]
     seeds = reading_order([s for s in seeds if x <= s['cx'] < x + w and y <= s['cy'] < y + h])
     for i, s in enumerate(seeds):
         s['id'] = i + 1

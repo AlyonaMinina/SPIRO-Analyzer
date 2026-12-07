@@ -10,19 +10,18 @@ import tkinter as tk
 import webbrowser
 from datetime import datetime
 from pathlib import Path
-from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
+from tkinter import colorchooser, filedialog, messagebox, ttk
 
 import cv2
 import numpy as np
 import pandas as pd
 
 from spiro_assays_v2 import (GERMINATION, LATERAL_ROOT_COUNT, ROOT_LAYERS, ROOT_METRICS, ROOT_TOTAL_COMPONENTS,
-                            SELECTED_FRAME, SHOOT_GREEN_RED, SHOOT_GREEN_BLUE,
-                            SHOOT_LAYERS, SHOOT_METRICS, assay_chart, assay_crossing_estimates, assay_endpoints,
+                            SELECTED_FRAME, SHOOT_LAYERS, SHOOT_METRICS, assay_chart, assay_crossing_estimates, assay_endpoints,
                             assay_night_fills, assay_statistics, assay_tracks, load_growth_normalization, metric_name,
                             night_spans, selected_system_total, track_identities)
 from spiro_growth import SHOOT_COLOUR_METRICS, night_gap_fills
-from spiro_charts import endpoint_figure, file_name, white_chart_exports
+from spiro_charts import condition_panels, endpoint_figure, file_name, white_chart_exports
 from spiro_combine import (ASSAY_FOLDERS, ASSAYS, NORMALIZATIONS, PARAMETERS, RECIPE_FORMAT, SESSION_FOLDER, SETTINGS_FORMAT,
                            SINCE_GERMINATION, STACKS_FOLDER, Selection, _save_assay, combined_rows, default_colors,
                            duration_message, duration_spans, durations_differ, endpoint_chart, experiment_folder,
@@ -39,9 +38,10 @@ from PIL import Image, ImageFilter
 from spiro_growth import (GROWTH_SEGMENTATION_DEFAULTS, LOCAL_MEDIAN, ROLLING_BALL, ROOT_SEGMENTATION_DEFAULTS,
                           GrowthMeasurement, GrowthOverlay, _foreground, _length_in_cm, traced_root_pixels, track_growth)
 from spiro_growth_debug import growth_debug_steps, write_growth_debug
-from spiro_base import (ACCENT, BG, FG, GREEN, PANEL, SEED_TABLE_VIEW, UI_FONT, UI_FONT_BOLD,
+from spiro_base import (ACCENT, BG, FG, GREEN, PANEL, ROI_OUTLINE, SEED_TABLE_VIEW, SELECTED, UI_FONT, GradientBar, UI_FONT_BOLD,
                        UI_FONT_SM, YELLOW, RoundedButton, SpiroBase,
-                       _preview_geometry, _preview_zoom, cv2pil, piltk, playback_delay)
+                       _preview_geometry, _preview_zoom, cv2pil, piltk, playback_delay, rounded_piltk,
+                       ask_label, respell, tidy_label, unique_labels)
 from spiro_info import INFO_TOPICS
 import spiro_live
 from spiro_live import LIVE_CHART_VIEW, GrowthHost, LivePanel
@@ -50,7 +50,7 @@ from spiro_seeds import (DEFAULT_PERIM_THRESH, DEFAULT_PERSIST_N, SEED_SEGMENTAT
                          measure_seed_full, number_in_groups)
 import spiro_style
 from spiro_style import (HEADING, HINT, MASK_CASING, PILL, WARNING, SleekSlider, apply_sleek_theme,
-                         mask_swatch, share_fonts, use_palette)
+                         mask_swatch, share_fonts, use_sleek_style)
 from spiro_timeshift import apply_shift, describe_offset, plan_shift, update_saved_names
 
 
@@ -107,7 +107,7 @@ BASIC_SETTINGS = {'sensitivity', 'green_sensitivity', 'min_speck_px', 'growth_co
 # On/off settings shown as checkboxes below the sliders.
 TOGGLE_SETTINGS = {'growth_constraints': 'Apply time-lapse constraints (roots cannot shrink or vanish)',
                    'lateral_landmarks': 'Use lateral roots as landmarks for the primary root'}
-ROOT_ANCHOR_DETECTOR_VERSION = 4
+ROOT_ANCHOR_DETECTOR_VERSION = 8   # 8: no stemless seed blobs away from the seedling row; 7: no anchors beside pen marks; 6: shoot specks on a root don't pull the anchor down
 
 
 def _full_resolution_view(full, display_shape, interior, scale, crop, size):
@@ -228,6 +228,7 @@ class StepSidebar(ttk.Frame):
         self.body = ttk.Frame(self.viewport)
         self._window = self.viewport.create_window(0, 0, window=self.body, anchor='nw')
         self._steps = {}
+        self.current = None
         self._scroll_update = None
         self.viewport.bind('<Configure>', self._resize)
         self.body.bind('<Configure>', self._queue_scroll_update)
@@ -238,7 +239,7 @@ class StepSidebar(ttk.Frame):
     def step(self, title, *, on_open=None):
         section = ttk.Frame(self.body, style='Card.TFrame')
         section.pack(fill='x', pady=(0, 6))
-        content = ttk.Frame(section, style='Card.TFrame', padding=(12, 8))
+        content = ttk.Frame(section, style='CardBody.TFrame', padding=(12, 8))
 
         def toggle():
             opened = not content.winfo_manager()
@@ -278,7 +279,14 @@ class StepSidebar(ttk.Frame):
             content.pack(fill='x')
         else:
             content.pack_forget()
-        header.configure(text=f'{title}  {"▴" if opened else "▾"}')
+        # The step opened last is the one being worked in; closing it leaves none.
+        current = content if opened else (None if self.current is content else self.current)
+        if current is not self.current:
+            self.current = current
+            self.event_generate('<<StepChanged>>')
+        # An open step's header is rounded only on top, so it joins its content below.
+        header.configure(text=f'{title}  {"▴" if opened else "▾"}',
+                         style='Open.SidebarStep.TButton' if opened else 'SidebarStep.TButton')
         self._queue_scroll_update()
 
     def set_enabled(self, content, enabled):
@@ -335,16 +343,32 @@ class StepSidebar(ttk.Frame):
 class GroupEditor:
     """List and edit the group rectangles of the displayed plate."""
 
-    def __init__(self, app, panel, get_rois, save_rois, can_add, canvas, *, show=None):
+    def __init__(self, app, panel, get_rois, save_rois, can_add, canvas, *, show=None, redraw=None, apply=None,
+                 has_results=lambda: False):
         self.app, self.get_rois, self.save_rois = app, get_rois, save_rois
+        self.apply = apply          # saves results again, so the exported charts and tables carry new labels
+        self.has_results = has_results      # whether there are tracked results that apply would save
         self.can_add, self.canvas = can_add, canvas
+        self.redraw = redraw        # draws the plate preview again, with the selected group highlighted
+        self.highlighted = None
         self.edit = None
         self.toggle = None
         self.drag = None
-        self.list = ttk.Treeview(panel, columns=('group',), show='headings', height=3)
+        self.list = ttk.Treeview(panel, columns=('group', 'condition'), show='headings', height=3)
         self.list.heading('group', text='Group')
-        self.list.column('group', width=180)
+        self.list.heading('condition', text='Condition')
+        self.list.column('group', width=150)
+        self.list.column('condition', width=100)
+        # The Condition column shows only with conditions switched on (see refresh).
+        self.list.configure(displaycolumns=('group', 'condition') if app.separate_conditions.get() else ('group',))
         self.list.pack(fill='x')
+        self.list.bind('<Configure>', self._split_columns, add='+')
+        # One setting for the whole experiment, shown in every assay's group step.
+        self.conditions = ttk.Checkbutton(panel, text='Indicate condition separately from the group name',
+                                          variable=app.separate_conditions, command=app._conditions_changed,
+                                          style='Panel.TCheckbutton')
+        self.conditions.pack(anchor='w', pady=(5, 0))
+        app.separate_conditions.trace_add('write', lambda *_: self.refresh())
         bar = ttk.Frame(panel, style='Panel.TFrame')
         bar.pack(fill='x', pady=(5, 0))
         if show is not None:
@@ -354,15 +378,75 @@ class GroupEditor:
             self.toggle.pack(side='left')
         self.delete = ttk.Button(bar, text='Remove', command=self.remove)
         self.delete.pack(side='right')
-        self.list.bind('<<TreeviewSelect>>', lambda _e: self.update_state())
+        # Shown after a name or condition changes: the charts here are already redrawn, the saved files are not.
+        self.pending = ttk.Frame(panel, style='Panel.TFrame')
+        self.pending_note = tk.StringVar()
+        ttk.Label(self.pending, textvariable=self.pending_note, style='Sidebar.TLabel', foreground=YELLOW,
+                  wraplength=260, justify='left').pack(anchor='w', fill='x')
+        if apply is not None:
+            RoundedButton(self.pending, text='Save results', primary=True, bg=PANEL,
+                          command=self._apply).pack(fill='x', pady=(4, 0))
+        self.list.bind('<<TreeviewSelect>>', self.selected)
         self.list.bind('<Delete>', self.remove)
         self.list.bind('<Double-1>', self.rename)
+        self.list.bind('<Button-1>', self.clicked, add='+')
+        # The highlight belongs to this step: moving on to another step releases it.
+        self.panel = panel
+        self.sidebar = panel
+        while self.sidebar is not None and not isinstance(self.sidebar, StepSidebar):
+            self.sidebar = self.sidebar.master
+        if self.sidebar is not None:
+            self.sidebar.bind('<<StepChanged>>', self._step_changed, add='+')
         self.update_state()
+
+    def active(self):
+        return self.sidebar is None or self.sidebar.current is self.panel
+
+    def _step_changed(self, _event=None):
+        if not self.active() and self.list.selection():
+            # Clearing the selection redraws the preview without the highlight (see selected).
+            self.list.selection_remove(*self.list.selection())
+
+    def selected(self, _event=None):
+        self.update_state()
+        chosen = self.list.selection()
+        chosen = chosen[0] if chosen else None
+        if chosen != self.highlighted and self.redraw is not None:
+            self.highlighted = chosen
+            self.redraw()
+
+    def highlight(self, to_canvas, pad, size):
+        """Mark the group selected in the list, or being dragged, on the plate preview: a bolder outline
+        and its name, so it is clear which group a resize or rename changes."""
+        chosen = self.list.selection() if self.active() else ()
+        dragged = self.drag[0] if self.drag is not None else None
+        target = str(dragged['id']) if dragged else (chosen[0] if chosen else None)
+        roi = next((r for r in self.get_rois() if str(r['id']) == target), None)
+        if roi is None:
+            return
+        canvas = self.canvas()
+        x, y, w, h = roi['rect']
+        (x0, y0), (x1, y1) = to_canvas(x, y), to_canvas(x + w, y + h)
+        x0, y0 = max(pad[0], x0), max(pad[1], y0)
+        x1, y1 = min(pad[0] + size[0], x1), min(pad[1] + size[1], y1)
+        if x1 <= x0 or y1 <= y0:
+            return
+        canvas.create_rectangle(x0, y0, x1, y1, outline=ROI_OUTLINE, width=3, tags='group_highlight')
+        name = roi['name'] + (f' · {roi["condition"]}' if self.app.separate_conditions.get()
+                              and roi.get('condition') else '')
+        # At the bottom, away from the seeds along the top of a group.
+        label = canvas.create_text(x0 + 8, y1 - 6, anchor='sw', text=name, fill='#ffffff', font=UI_FONT_SM,
+                                   tags='group_highlight')
+        left, top, right, bottom = canvas.bbox(label)
+        backing = canvas.create_rectangle(left - 4, top - 2, right + 4, bottom + 2, fill='#1b1b1b',
+                                          outline=ROI_OUTLINE, tags='group_highlight')
+        canvas.tag_lower(backing, label)
 
     def update_state(self):
         locked = self.app.inputs_locked()
         if self.toggle is not None:
             self.toggle.configure(state='disabled' if locked else 'normal')
+        self.conditions.configure(state='disabled' if locked else 'normal')
         self.delete.configure(state='normal' if self.list.selection() and not locked else 'disabled')
         if locked:
             self.drag = None
@@ -371,11 +455,27 @@ class GroupEditor:
     def refresh(self):
         selected = self.list.selection()
         self.list.delete(*self.list.get_children())
+        shown = self.app.separate_conditions.get()
+        self.list.configure(displaycolumns=('group', 'condition') if shown else ('group',))
+        self._split_columns()
         for roi in self.get_rois():
-            self.list.insert('', 'end', iid=str(roi['id']), values=(roi['name'],))
+            self.list.insert('', 'end', iid=str(roi['id']), values=(roi['name'], roi.get('condition', '')))
         if selected and self.list.exists(selected[0]):
             self.list.selection_set(selected[0])
         self.update_state()
+
+    def _split_columns(self, _event=None):
+        """With conditions shown, Group and Condition each take half the list, so Condition is always in view
+        (a long group name may be cut; widening the sidebar shows more of it)."""
+        width = self.list.winfo_width()
+        if width <= 1:
+            return
+        if self.app.separate_conditions.get():
+            half = max(40, width // 2 - 1)
+            self.list.column('group', width=half, minwidth=40)
+            self.list.column('condition', width=half, minwidth=40)
+        else:
+            self.list.column('group', width=max(40, width - 2))
 
     def remove(self, _event=None):
         selected = self.list.selection()
@@ -384,17 +484,100 @@ class GroupEditor:
             self.refresh()
 
     def rename(self, event):
-        if self.app.inputs_locked() or not self.can_add():
+        # Names and conditions only label the groups, so they stay editable after tracking and on groups
+        # taken over from germination: results are kept and the charts and statistics drawn again.
+        if self.app.inputs_locked():
             return
-        selected = self.list.identify_row(event.y)
+        row = self.list.identify_row(event.y)
+        # The condition cell is edited in place on a single click (see clicked).
+        if row and self.list.identify_column(event.x) != '#2':
+            self.list.after_idle(self.edit_cell, row, 'group')
+
+    def clicked(self, event):
+        """A click on a Condition cell opens a box there to type a condition or pick one used before."""
+        if (not self.app.separate_conditions.get() or self.app.inputs_locked()
+                or self.list.identify_region(event.x, event.y) != 'cell'
+                or self.list.identify_column(event.x) != '#2'):
+            return
+        row = self.list.identify_row(event.y)
+        if row:
+            self.list.after_idle(self.edit_cell, row, 'condition')
+
+    def edit_cell(self, row, column):
+        """Edit a Group or Condition cell in place: type, or pick a name used before from the dropdown."""
+        roi = next((r for r in self.get_rois() if str(r['id']) == row), None)
+        cell = self.list.bbox(row, column)
+        if roi is None or not cell:
+            return
+        group = column == 'group'
+        known = self.app._known_group_names() if group else self.app._known_conditions()
+        value = tk.StringVar(value=roi['name'] if group else roi.get('condition', ''))
+        box = ttk.Combobox(self.list, textvariable=value, values=known, font=UI_FONT_SM)
+        x, y, width, height = cell
+        box.place(x=x, y=y, width=max(width, 90), height=height)
+        box.focus_set()
+        box.select_range(0, 'end')
+        finished = False
+
+        def finish(keep):
+            nonlocal finished
+            if finished:
+                return
+            finished = True
+            text = tidy_label(value.get())      # the typed spelling stands; see set_label
+            box.destroy()
+            if keep:
+                self.set_label(row, 'name' if group else 'condition', text)
+
+        def left(_event):
+            # Opening the list of earlier conditions moves the focus into it; only leaving both ends editing.
+            def check():
+                focus = self.app.focus_get()
+                if focus is None or not str(focus).startswith(str(box)):
+                    finish(True)
+            box.after(100, check)
+
+        box.bind('<Return>', lambda _e: finish(True))
+        box.bind('<<ComboboxSelected>>', lambda _e: finish(True))
+        box.bind('<Escape>', lambda _e: finish(False))
+        box.bind('<FocusOut>', left)
+
+    def labels_changed(self, what):
+        """After a rename of tracked groups, offer to save: the charts in the window follow at once, the saved
+        files only on saving. Before tracking there is nothing to save, so nothing is said."""
+        if self.apply is None or not self.has_results():
+            self.pending.pack_forget()
+            return
+        self.pending_note.set(f'{what} The saved results still show the old labels.')
+        self.pending.pack(fill='x', pady=(6, 0))
+
+    def _apply(self):
+        self.pending.pack_forget()
+        self.apply()
+
+    def set_label(self, row, field, text):
+        """Set a group's name (field 'name') or condition exactly as typed. Groups on any plate spelled the same
+        but for case or spaces take this spelling too, so correcting one typo corrects it everywhere."""
         rois = self.app._copy_rois(self.get_rois())
-        roi = next((r for r in rois if str(r['id']) == selected), None)
-        if roi is not None:
-            name = simpledialog.askstring('Rename group', 'Group name', initialvalue=roi['name'], parent=self.app)
-            if name and name.strip():
-                roi['name'] = name.strip()
-                self.save_rois(rois)
-                self.refresh()
+        roi = next((r for r in rois if str(r['id']) == row), None)
+        if roi is None or (field == 'name' and not text):
+            return
+        changed = roi.get(field, '') != text
+        roi[field] = text
+        if field == 'condition' and text:
+            # A plate usually carries one treatment: groups on it without a condition take this one too.
+            for other in rois:
+                if not other.get('condition'):
+                    other['condition'] = text
+                    changed = True
+        changed = respell(rois, field, text) + self.app._respell_everywhere(field, text) + changed
+        if not changed:
+            return
+        self.save_rois(rois)
+        self.refresh()
+        what = ((f'Group renamed to “{text}”.' if field == 'name' else f'Condition set to “{text}”.')
+                if text else 'Condition cleared.')
+        self.labels_changed(what)
 
     def begin(self, point, scale):
         self.drag = None
@@ -425,8 +608,15 @@ class GroupEditor:
         self.canvas().delete('group_drag')
         if rect is not None:
             roi, _, origin = drag
-            updated = self.app._dropped_rois(self.get_rois(), roi, origin, point, rect, scale, 'Test group')
+            before = self.get_rois()
+            updated = self.app._dropped_rois(before, roi, origin, point, rect, scale, 'Test group')
             if updated is not None:
+                # A new group takes the plate's condition when its other groups share one.
+                known = {r['id'] for r in before}
+                shared = {r.get('condition', '') for r in before}
+                for new in updated:
+                    if new['id'] not in known and len(shared) == 1:
+                        new['condition'] = shared.pop()
                 self.save_rois(updated)
                 self.refresh()
 
@@ -438,7 +628,7 @@ class GroupEditor:
             for _, x, y in self.app._growth_roi_handles(roi['rect']):
                 x, y = to_canvas(x, y)
                 if pad[0] <= x < pad[0]+size[0] and pad[1] <= y < pad[1]+size[1]:
-                    canvas.create_rectangle(x-3, y-3, x+3, y+3, fill=roi['color'], width=0,
+                    canvas.create_rectangle(x-3, y-3, x+3, y+3, fill=ROI_OUTLINE, width=0,
                                             tags='group_handle')
 
 
@@ -450,7 +640,7 @@ class SaveIndicator:
         box.place(relx=.5, rely=.5, anchor='center')
         self.text = tk.StringVar()
         ttk.Label(box, textvariable=self.text, font=UI_FONT_SM, foreground=GREEN).pack(side='left')
-        self.bar = ttk.Progressbar(box, mode='indeterminate', length=140, style='Grey.Horizontal.TProgressbar')
+        self.bar = GradientBar(box, mode='indeterminate', length=140)
 
     def start(self, text):
         self.text.set(text)
@@ -650,8 +840,8 @@ class SystemAssay:
         self.ranges, self.groups, self.anchors = {}, {}, {}
         self.inherited_group_edits = set()
         self.results = {}
-        self.exclusions = {}
-        self._review_key = None
+        self.exclusions = {}              # single values of one frame, from earlier versions
+        self.seedling_exclusions = {}     # {plate: {seed id: (x, y)}}: seedlings left out of the analysis
         self._review_target = None
         self.trial = None
         self._previewing = None
@@ -675,7 +865,9 @@ class SystemAssay:
         self.plate_combo = app._plate_picker(picker, self.plate, self.plate_chosen)
         groups = sidebar.step('Select groups')
         self.group_editor = GroupEditor(app, groups, self.get_groups, self.set_groups,
-                                        lambda: not self.inherited(), lambda: self.canvas, show=self.edit_groups)
+                                        lambda: not self.inherited(), lambda: self.canvas, show=self.edit_groups,
+                                        redraw=lambda: self.render(), apply=self.export,
+                                        has_results=lambda: any(self.current(pid) for pid in self.results))
         self.group_editor.edit.set(True)
 
         timing = sidebar.step('Adjust time-lapse')
@@ -802,203 +994,103 @@ class SystemAssay:
         self._build_measurement_review(preview)
 
     def _build_measurement_review(self, parent):
+        """The seedlings of the plate, one row each. A seedling left out is left out of every
+        measurement, chart, statistic and saved file of this assay."""
         panel = self.review_panel = ttk.Frame(parent)
-        controls = ttk.Frame(panel)
-        controls.pack(fill='x', pady=(4, 6))
-        self.review_flagged = tk.BooleanVar(value=False)
-        ttk.Checkbutton(controls, text='Review flagged', variable=self.review_flagged,
-                        command=self._refresh_measurements).pack(side='left')
-        self.review_show = ttk.Button(controls, text='Show frame', command=self._show_measurement_frame)
-        self.review_show.pack(side='right')
-        self.review_metric = tk.StringVar(value=self.metrics[self.total_metric])
-        if self.total_components:
-            ttk.Label(controls, text='Measurement').pack(side='left', padx=(14, 4))
-            picker = ttk.Combobox(controls, textvariable=self.review_metric, values=tuple(self.metrics.values()),
-                                  state='readonly', width=27)
-            picker.pack(side='left')
-            picker.bind('<<ComboboxSelected>>', self._review_buttons)
-            self.review_value = ttk.Button(controls, command=self._toggle_measurement_value)
-            self.review_value.pack(side='left', padx=4)
-
-        self.review_rows = {}
         self.review_note = tk.StringVar()
-        ttk.Label(panel, textvariable=self.review_note, font=UI_FONT_SM).pack(anchor='w', pady=(0, 4))
-        columns = [('include', 'Include', 64), ('frame', 'Frame', 60), ('group', 'Group', 106),
-                   ('seed', 'Seedling', 70)]
-        titles = {'total_root_length_cm': 'Total (cm)', 'root_length_cm': 'Primary (cm)',
-                  'lateral_root_length_cm': 'Lateral (cm)', 'adventitious_root_length_cm': 'Adventitious (cm)',
-                  LATERAL_ROOT_COUNT: 'Lateral count', 'shoot_area_um2': 'Shoot area (µm²)',
-                  SHOOT_GREEN_RED: 'Green/red', SHOOT_GREEN_BLUE: 'Green/blue'}
-        columns.extend((metric, titles[metric], 125 if metric == 'adventitious_root_length_cm' else 100)
-                       for metric in self.metrics)
-        if not self.is_shoot:
-            columns.append(('hidden_laterals', 'Hidden laterals', 115))
-        columns.append(('quality', 'Tracking status', 190))
+        ttk.Label(panel, textvariable=self.review_note, font=UI_FONT_SM).pack(anchor='w', pady=(4, 6))
+        columns = (('include', 'Include', 70), ('group', 'Group', 220), ('condition', 'Condition', 160),
+                   ('seed', 'Seedling', 80))
         self.review_table = table = ttk.Treeview(panel, columns=[key for key, _, _ in columns],
                                                   show='headings', selectmode='browse')
         for key, label, width in columns:
             table.heading(key, text=label)
-            table.column(key, width=width, minwidth=width, stretch=key in ('quality', 'group'),
-                         anchor='w' if key in ('quality', 'group') else 'center')
-        yscroll = ttk.Scrollbar(panel, orient='vertical', command=table.yview)
-        xscroll = ttk.Scrollbar(panel, orient='horizontal', command=table.xview)
-        table.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
-        xscroll.pack(side='bottom', fill='x')
-        yscroll.pack(side='right', fill='y')
+            table.column(key, width=width, minwidth=width, stretch=key in ('group', 'condition'),
+                         anchor='w' if key in ('group', 'condition') else 'center')
+        scroll = ttk.Scrollbar(panel, orient='vertical', command=table.yview)
+        table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
         table.pack(fill='both', expand=True)
         table.tag_configure('excluded', foreground='#909090')
         table.bind('<Button-1>', self._measurement_click)
         table.bind('<space>', self._toggle_selected_measurement)
-        table.bind('<<TreeviewSelect>>', self._review_buttons)
-        table.bind('<Return>', self._show_measurement_frame)
+        self.review_rows = {}
 
     def _refresh_measurements(self):
-        result = self.results[self.pid] if self.current(self.pid) else None
-        components = self._included_components(self.pid)
-        key = self.pid, id(result), components, self.review_flagged.get()
-        if self._review_key == key:
-            return
-        same_plate = self._review_key is not None and self._review_key[0] == self.pid
-        self._review_key = key
         table = self.review_table
-        previous = table.selection() if same_plate else ()
-        top = table.yview()[0]
+        table.configure(displaycolumns=('include', 'group', 'condition', 'seed')
+                        if self.app.separate_conditions.get() else ('include', 'group', 'seed'))
+        selected, top = table.selection(), table.yview()[0]
         table.delete(*table.get_children())
         self.review_rows.clear()
-        if result is None:
-            self.review_note.set('Run tracking on this plate to review measurements.')
-            self._review_buttons()
-            return
-
-        positions = {seed['id']: (float(seed['cx']), float(seed['cy'])) for seed in self.seeds()}
-        self._review_numbers = self.seedling_numbers()
-        frames = self.frames()
-        for row in result['rows']:
-            status = row.shoot_status if self.is_shoot else row.root_quality or row.root_status
-            flag = status not in ('measured', 'estimated_from_daylight', 'guided_daylight')
-            if (self.review_flagged.get() and not flag) or row.seed_id not in positions:
-                continue
-            identity = (Path(frames[row.frame_idx].path).name, row.seed_id, *positions[row.seed_id])
-            iid = f'{row.frame_idx}:{row.seed_id}'
-            self.review_rows[iid] = row, identity, status
-            table.insert('', 'end', iid=iid)
-            self._draw_measurement_row(iid)
-        if previous and table.exists(previous[0]):
-            table.selection_set(previous[0])
-            table.focus(previous[0])
+        order = {roi['id']: index for index, roi in enumerate(self.get_groups())}
+        for seed in sorted(self.assigned(), key=lambda s: (order.get(s['roi_id'], len(order)), s['group_num'])):
+            self.review_rows[seed['id']] = seed
+            table.insert('', 'end', iid=str(seed['id']))
+            self._draw_measurement_row(seed['id'])
+        if selected and table.exists(selected[0]):
+            table.selection_set(selected[0])
             table.yview_moveto(top)
-        self.review_note.set('Click Include to toggle a row. × marks an excluded value.' if self.review_rows
-                             else 'No flagged measurements on this plate.')
-        self._review_buttons()
-
-    def _draw_measurement_row(self, iid):
-        row, identity, status = self.review_rows[iid]
-        components = self._included_components(self.pid)
-        values = self._measurement_values(row, components)
-        estimates = self._crossing_values(row, components)
-        manual, excluded = self._measurement_exclusions(self.pid, identity, components)
-        included = 'all' not in manual
-        number = getattr(self, '_review_numbers', {}).get(row.seed_id, row.group_num)
-        cells = ['☑' if included else '☐', row.frame_idx + 1, row.group, number]
-        flagged = {'root_length_cm': row.unconfirmed_primary_cm,
-                   'lateral_root_length_cm': row.unconfirmed_lateral_cm,
-                   'adventitious_root_length_cm': row.unconfirmed_adventitious_cm}
-        for metric, value in values.items():
-            unconfirmed = flagged.get(metric)
-            cell = f'{value:.5g}' if value is not None else '—'
-            if value is None and estimates.get(metric) is not None:
-                cell = f'{estimates[metric]:.5g} (est.)'
-            elif value is None and unconfirmed is not None:
-                cell = f'{unconfirmed:.5g} (flagged)'
-            if metric == LATERAL_ROOT_COUNT and row.visible_lateral_root_count is not None:
-                cell = f'{row.visible_lateral_root_count} (visible)'
-            cells.append(f'{cell} ×' if metric in excluded else cell)
-        if not self.is_shoot:
-            hidden = row.hidden_lateral_root_count
-            cell = str(hidden) if hidden is not None else '—'
-            cells.append(f'{cell} ×' if LATERAL_ROOT_COUNT in excluded else cell)
-        cells.append(status.replace('_', ' ').capitalize())
-        self.review_table.item(iid, values=cells, tags=() if included else ('excluded',))
-
-    def _review_buttons(self, _event=None):
-        selected = self.review_table.selection()
-        row_info = self.review_rows.get(selected[0]) if selected else None
-        self.review_show.configure(state='normal' if row_info else 'disabled')
-        if not self.total_components:
+        if not self.review_rows:
+            self.review_note.set('Draw groups and find the seedlings on this plate to list them here.')
             return
-        metric = next(key for key, label in self.metrics.items() if label == self.review_metric.get())
-        enabled, restore = False, False
-        if row_info:
-            row, identity, _ = row_info
-            components = self._included_components(self.pid)
-            manual, excluded = self._measurement_exclusions(self.pid, identity, components)
-            restore = metric in manual
-            value = self._measurement_values(row, components)[metric]
-            estimate = self._crossing_values(row, components).get(metric)
-            visible_count = (metric == LATERAL_ROOT_COUNT and
-                             (row.visible_lateral_root_count is not None or row.hidden_lateral_root_count is not None))
-            enabled = ('all' not in manual and (restore or (metric not in excluded
-                       and (value is not None or estimate is not None or visible_count))))
-        self.review_value.configure(text='Include value' if restore else 'Exclude value',
-                                    state='normal' if enabled and not self.app.inputs_locked() else 'disabled')
+        note = 'Click Include to leave a seedling out of all measurements, charts and statistics of this assay.'
+        earlier = len(self.exclusions.get(self.pid, {}))
+        if earlier:
+            note += f' {earlier} single measurement{"s" if earlier > 1 else ""} excluded earlier still apply.'
+        self.review_note.set(note)
+
+    def _draw_measurement_row(self, sid):
+        seed = self.review_rows[sid]
+        included = sid not in self._excluded_seedlings(self.pid)
+        self.review_table.item(str(sid), values=('☑' if included else '☐', seed['genotype'],
+                                                 seed.get('condition') or '—', seed['group_num']),
+                               tags=() if included else ('excluded',))
 
     def _measurement_click(self, event):
         table = self.review_table
         if table.identify_region(event.x, event.y) != 'cell':
             return None
-        column = table.column(table.identify_column(event.x), 'id')
-        if column == 'include':
-            iid = table.identify_row(event.y)
-            if iid:
-                table.focus_set()
-                table.focus(iid)
-                table.selection_set(iid)
-                self._set_measurement_exclusion(iid, 'all')
-            return 'break'
-        if column in self.metrics:
-            self.review_metric.set(self.metrics[column])
-            self._review_buttons()
-        return None
+        if table.column(table.identify_column(event.x), 'id') != 'include':
+            return None
+        iid = table.identify_row(event.y)
+        if iid:
+            table.focus_set()
+            table.focus(iid)
+            table.selection_set(iid)
+            self._set_seedling_excluded(int(iid))
+        return 'break'
 
     def _toggle_selected_measurement(self, _event):
         selected = self.review_table.selection()
         if selected:
-            self._set_measurement_exclusion(selected[0], 'all')
+            self._set_seedling_excluded(int(selected[0]))
         return 'break'
 
-    def _toggle_measurement_value(self):
-        selected = self.review_table.selection()
-        if selected:
-            metric = next(key for key, label in self.metrics.items() if label == self.review_metric.get())
-            self._set_measurement_exclusion(selected[0], metric)
+    def _excluded_seedlings(self, pid):
+        """Ids of the seedlings left out of the analysis. One is left out only while its anchor stays where it was
+        when it was left out: re-detected anchors may number the plants differently."""
+        saved = self.seedling_exclusions.get(pid, {})
+        if not saved:
+            return set()
+        return {seed['id'] for seed in self.seeds(pid) if seed['id'] in saved
+                and np.hypot(float(seed['cx']) - saved[seed['id']][0], float(seed['cy']) - saved[seed['id']][1]) <= 4}
 
-    def _set_measurement_exclusion(self, iid, metric):
-        if self.app.inputs_locked() or not self.current(self.pid) or iid not in self.review_rows:
+    def _set_seedling_excluded(self, sid):
+        if self.app.inputs_locked() or sid not in self.review_rows:
             return
-        _, identity, _ = self.review_rows[iid]
-        plate = self.exclusions.setdefault(self.pid, {})
-        chosen = plate.setdefault(identity, set())
-        chosen.symmetric_difference_update((metric,))
-        if not chosen:
-            del plate[identity]
+        plate = self.seedling_exclusions.setdefault(self.pid, {})
+        if sid in self._excluded_seedlings(self.pid):
+            plate.pop(sid, None)
+        else:
+            seed = self.review_rows[sid]
+            plate[sid] = (float(seed['cx']), float(seed['cy']))
         if not plate:
-            del self.exclusions[self.pid]
+            del self.seedling_exclusions[self.pid]
         self._data_changed()
-        self._draw_measurement_row(iid)
-        self._review_buttons()
+        self._draw_measurement_row(sid)
         self.app._autosave_soon()
-        self.status.set('Review updated. Use Save results to export your changes.')
-
-    def _show_measurement_frame(self, _event=None):
-        selected = self.review_table.selection()
-        if selected and selected[0] in self.review_rows and self.current(self.pid):
-            row, _, _ = self.review_rows[selected[0]]
-            self._review_target = self.pid, row.frame_idx, row.seed_id
-            self.frame_idx = row.frame_idx
-            self.zoom, self.pan = 1.0, (0.0, 0.0)
-            self.slider.set(self.frame_idx)
-            self.view.set('Plate preview')
-            self.view_changed()
+        self.status.set('Seedling selection updated. Use Save results to export your changes.')
 
     @property
     def pid(self):
@@ -1016,11 +1108,19 @@ class SystemAssay:
             inherited = self.app.plate_rois.get(pid, [])
             if pid not in self.inherited_group_edits:
                 return inherited
-            names = {r['id']: r['name'] for r in inherited}
-            return [dict(r, name=names[r['id']]) for r in self.groups.get(pid, []) if r['id'] in names]
+            names = {r['id']: (r['name'], r.get('condition', '')) for r in inherited}
+            return [dict(r, name=names[r['id']][0], condition=names[r['id']][1])
+                    for r in self.groups.get(pid, []) if r['id'] in names]
         return self.groups.get(pid, self.app.plate_rois.get(pid, []))
 
     def set_groups(self, rois):
+        if self.app._only_labels_differ(self.app._copy_rois(self.get_groups()), self.app._copy_rois(rois)):
+            if self.inherited():
+                # Groups taken over from germination carry its names: rename them there, for every assay.
+                self.app._relabel_plate(self.pid, rois)
+            self.groups[self.pid] = self.app._copy_rois(rois)
+            self.app._conditions_changed()
+            return
         if self.inherited():
             self.inherited_group_edits.add(self.pid)
         else:
@@ -1046,18 +1146,11 @@ class SystemAssay:
         does: rows top to bottom, each row left to right."""
         seeds = []
         for seed in anchors:
-            point = (float(seed['cx']), float(seed['cy']))
-            hits = [r for r in rois if self.app._roi_contains(r, point)]
-            same = next((r for r in hits if r['id'] == seed.get('roi_id')), None)
-            roi = same or (hits[0] if hits else None)
+            roi = self.app._roi_for(rois, (float(seed['cx']), float(seed['cy'])), seed.get('roi_id'))
             if roi:
-                seeds.append(dict(seed, roi_id=roi['id'], genotype=roi['name'], color=roi['color']))
+                seeds.append(dict(seed, roi_id=roi['id'], genotype=roi['name'], color=roi['color'],
+                                  condition=roi.get('condition', '')))
         return number_in_groups(seeds)
-
-    def seedling_numbers(self, pid=None):
-        """Current seedling number by seed id, so results from earlier runs show today's numbering."""
-        pid = pid or self.pid
-        return {seed['id']: seed['group_num'] for seed in self._assign_seeds(self.seeds(pid), self.get_groups(pid))}
 
     def germination_available(self, pid=None):
         pid = pid or self.pid
@@ -1097,7 +1190,10 @@ class SystemAssay:
 
     def plate_chosen(self):
         """The user picked a plate: show its plate preview. A plate without groups is offered the groups of the
-        first plate that has some."""
+        first plate that has some. Changes made while reviewing the previous plate are saved now, in the
+        background, so quick edits stay quick and moving on keeps the saved files up to date."""
+        if getattr(self, 'unsaved', False) and not self.app.inputs_locked():
+            self.export()
         if self.view.get() != 'Plate preview':
             self.view.set('Plate preview')
             self.view_changed()
@@ -1160,7 +1256,6 @@ class SystemAssay:
         for widget in self.total_options:
             widget.configure(state=total_state)
         self.group_editor.update_state()
-        self._review_buttons()
 
     def _included_components(self, pid):
         return self.total_selections.get(pid, tuple(self.total_components))
@@ -1180,7 +1275,7 @@ class SystemAssay:
         self.metric.set(self.metrics[self.total_metric])
         self.render()
         self.app._autosave_session()
-        self.export()
+        self._note_unsaved('Total recalculated.')
 
     def fill_nights_changed(self):
         if self.app.inputs_locked():
@@ -1188,6 +1283,12 @@ class SystemAssay:
         self._data_changed()
         self.render()
         self.app._autosave_session()
+        self._note_unsaved('Night gaps ' + ('filled.' if self.fill_nights.get() else 'left empty.'))
+
+    def _note_unsaved(self, what):
+        """Quick changes during review redraw the charts only; writing every chart and table waits for Save."""
+        if self.results:
+            self.status.set(f'{what} Charts are updated; click Save results to update the saved files.')
 
     def range_changed(self, *_):
         if not self.pid or self._updating or self.app.inputs_locked():
@@ -1442,20 +1543,27 @@ class SystemAssay:
         found = []
         remaining = {s['id']: s for s in existing}
         next_id = max(remaining, default=0) + 1
+        # A plant at the edge of an overlapping group is detected from there too. It belongs to the group
+        # it lies deeper inside, and that group's own detection of it, which sees the whole plant, comes first.
+        candidates = []
         for roi in groups:
-            candidates = detect_seedlings_in_roi(image, roi['rect'], frame.mode)
-            for seed in candidates:
-                point = (seed['cx'], seed['cy'])
-                if self.app._roi_contains(roi, point) and all(
-                        np.hypot(s['cx']-point[0], s['cy']-point[1]) > 4 for s in found):
-                    same = min(remaining.values(), key=lambda s: np.hypot(s['cx']-point[0], s['cy']-point[1]),
-                               default=None)
-                    if same is not None and np.hypot(same['cx']-point[0], same['cy']-point[1]) <= 3:
-                        anchor = remaining.pop(same['id'])
-                    else:
-                        anchor = dict(seed, id=next_id)
-                        next_id += 1
-                    found.append(dict(anchor, roi_id=roi['id'], detector_version=ROOT_ANCHOR_DETECTOR_VERSION))
+            for seed in detect_seedlings_in_roi(image, roi['rect'], frame.mode):
+                owner = self.app._roi_for(groups, (seed['cx'], seed['cy']))
+                if owner is not None:
+                    candidates.append((owner is not roi, owner, seed))
+        candidates.sort(key=lambda c: c[0])
+        for _, roi, seed in candidates:
+            point = (seed['cx'], seed['cy'])
+            if any(np.hypot(s['cx']-point[0], s['cy']-point[1]) <= 4 for s in found):
+                continue
+            same = min(remaining.values(), key=lambda s: np.hypot(s['cx']-point[0], s['cy']-point[1]),
+                       default=None)
+            if same is not None and np.hypot(same['cx']-point[0], same['cy']-point[1]) <= 3:
+                anchor = remaining.pop(same['id'])
+            else:
+                anchor = dict(seed, id=next_id)
+                next_id += 1
+            found.append(dict(anchor, roi_id=roi['id'], detector_version=ROOT_ANCHOR_DETECTOR_VERSION))
         return found
 
     def _growth_history(self, pid):
@@ -1604,21 +1712,25 @@ class SystemAssay:
                         if scope not in available:
                             scope = min(available)
                         data = [r for r in data if r['total_components'] == scope]
-                # Seedling charts draw filled nights dashed; group means and statistics include them.
-                tracks = assay_tracks(data, metric, night_fills=kind != 'Plate chart')
-                if kind == '24 h bar chart':
-                    endpoints = assay_endpoints(tracks, metric, sorted(groups))
-                    chart = endpoint_figure(endpoints, metric, 'hours_from_reference', self.metrics,
-                                            f'Hours {mode.lower()}', scope=scope)
-                else:
-                    plate = kind == 'Plate chart'
+                plate = kind == 'Plate chart'
+
+                def draw(data):
+                    # Seedling charts draw filled nights dashed; group means and statistics include them.
+                    tracks = assay_tracks(data, metric, night_fills=not plate)
+                    if kind == '24 h bar chart':
+                        endpoints = assay_endpoints(tracks, metric, sorted(groups))
+                        return endpoint_figure(endpoints, metric, 'hours_from_reference', self.metrics,
+                                               f'Hours {mode.lower()}', sorted(groups), scope=scope)
                     nights = _colour_nights([r for r in data if r['plate_id'] == self.pid] if plate else data,
                                             metric, mode)
-                    chart = assay_chart(tracks, self.metrics[metric], mode, self.pid if plate else None, groups,
-                                        scope, metric=metric, identities=track_identities(data) if plate else None,
-                                        estimates=assay_crossing_estimates(data, metric) if plate else None,
-                                        fills=assay_night_fills(data, metric) if plate else None,
-                                        nights=nights)
+                    return assay_chart(tracks, self.metrics[metric], mode, self.pid if plate else None, groups,
+                                       scope, metric=metric, identities=track_identities(data) if plate else None,
+                                       estimates=assay_crossing_estimates(data, metric) if plate else None,
+                                       fills=assay_night_fills(data, metric) if plate else None,
+                                       nights=nights)
+
+                chart = _by_condition(draw, [r for r in data if r['plate_id'] == self.pid] if plate else data,
+                                      share_x=kind != '24 h bar chart')
                 self._chart = key, self.app._raster_chart(chart)
             self.app._draw_chart_canvas(self.canvas, self._chart[1], '')
             return
@@ -1647,12 +1759,14 @@ class SystemAssay:
         self.geometry = scale, pad, crop, pic.size
         self.image_size = image.shape[1], image.shape[0]
         self.origin = pad[0]-crop[0]-cols.start*scale, pad[1]-crop[1]-rows.start*scale
-        self.canvas._photo = piltk(pic)
+        self.canvas._photo = rounded_piltk(pic, self.canvas)
         self.canvas.create_image(*pad, image=self.canvas._photo, anchor='nw')
         for roi in self.get_groups():
             x, y, w, h = roi['rect']
             polygon = roi.get('corners', ((x, y), (x+w, y), (x+w, y+h), (x, y+h)))
-            self.canvas.create_polygon(*(self.to_canvas(*p) for p in polygon), fill='', outline=roi['color'])
+            self.canvas.create_polygon(*(self.to_canvas(*p) for p in polygon), fill='', outline=ROI_OUTLINE)
+        # Under the seedlings and traces, so they stay readable.
+        self.group_editor.highlight(self.to_canvas, pad, pic.size)
         highlight = None
         for seed in self.assigned():
             x, y = self.to_canvas(seed['cx'], seed['cy'])
@@ -1717,10 +1831,10 @@ class SystemAssay:
                 self.canvas.create_line(*segment, fill=color, width=1, capstyle='round', joinstyle='round')
 
     def reset(self):
-        for state in (self.ranges, self.groups, self.anchors, self.results, self.total_selections, self.exclusions):
+        for state in (self.ranges, self.groups, self.anchors, self.results, self.total_selections, self.exclusions,
+                      self.seedling_exclusions):
             state.clear()
-        self._review_key = self._review_target = None
-        self.review_flagged.set(False)
+        self._review_target = None
         self.inherited_group_edits.clear()
         self.segmentation.set(self.segmentation.defaults)
         self.trial = None
@@ -1741,6 +1855,8 @@ class SystemAssay:
                 'fill_night_gaps': bool(self.fill_nights.get()),
                 'measurement_exclusions': {pid: [[*identity, sorted(metrics)] for identity, metrics in rows.items()]
                                            for pid, rows in self.exclusions.items()},
+                'seedling_exclusions': {pid: [[sid, x, y] for sid, (x, y) in sorted(seeds.items())]
+                                        for pid, seeds in self.seedling_exclusions.items()},
                 'segmentation': dict(self.segmentation.current),
                 'groups': {pid: self.app._copy_rois(rois) for pid, rois in self.groups.items()},
                 'anchors': {pid: [dict(s) for s in seeds] for pid, seeds in self.anchors.items()}}
@@ -1784,10 +1900,19 @@ class SystemAssay:
                         accepted = {metric for metric in metrics if isinstance(metric, str) and metric in known}
                         if accepted:
                             self.exclusions.setdefault(pid, {})[(name, seed, x, y)] = accepted
+        left_out = setup.get('seedling_exclusions', {})
+        if isinstance(left_out, dict):
+            for pid, entries in left_out.items():
+                if pid in plates and isinstance(entries, list):
+                    for entry in entries:
+                        if (isinstance(entry, list) and len(entry) == 3 and type(entry[0]) is int
+                                and all(isinstance(v, (int, float)) for v in entry[1:])):
+                            self.seedling_exclusions.setdefault(pid, {})[entry[0]] = (float(entry[1]), float(entry[2]))
 
     def _data_changed(self):
         """Results, groups, exclusions or time settings changed: every chart is drawn again when next shown."""
         self._chart = None
+        self.unsaved = bool(getattr(self, 'results', None))     # asked about on closing (see _unsaved_assays)
         live = getattr(self, 'live', None)      # not made yet while the tab is being built
         if live is not None:
             live.invalidate()
@@ -1897,7 +2022,6 @@ class SystemAssay:
                 self.status.set('No seedlings reached the selected frame range')
                 return
             self.results[pid] = result
-            self._review_key = None
             self._data_changed()
             self.update_state()
             self.refresh_progress()
@@ -1994,7 +2118,12 @@ class SystemAssay:
                          if names else {})
             actual = (self.app.plate_germ.get(pid, {})
                       if not time_from_frame and self.germination_available(pid) else {})
-            numbers = self.seedling_numbers(pid)
+            # Today's group names, conditions and seedling numbers: editing them needs no new run.
+            current = {seed['id']: seed for seed in self._assign_seeds(self.seeds(pid), self.get_groups(pid))}
+            numbers = {sid: seed['group_num'] for sid, seed in current.items()}
+            conditions = ({sid: seed['condition'] for sid, seed in current.items()}
+                          if self.app.separate_conditions.get() else None)
+            left_out = self._excluded_seedlings(pid)
             filling = not self.is_shoot and self.fill_nights.get()
             fills = night_gap_fills(result['rows']) if filling else {}
             for row in result['rows']:
@@ -2007,7 +2136,10 @@ class SystemAssay:
                 else:
                     relative = row.elapsed_h - germ_h if germ_h is not None and row.elapsed_h >= germ_h else None
                     zero_frame = onset.frame_reported + 1 if germ_h is not None else None
-                record = dict(plate_id=pid, group=row.group, seed_id=row.seed_id,
+                record = dict(plate_id=pid, group=current[row.seed_id]['genotype'] if row.seed_id in current
+                              else row.group,
+                              **({} if conditions is None else {'condition': conditions.get(row.seed_id, '')}),
+                              seed_id=row.seed_id,
                               seed_number=numbers.get(row.seed_id, row.group_num),
                               frame_number=row.frame_idx+1, elapsed_h=row.elapsed_h, mode=row.mode,
                               normalization=normalization, hours_from_reference=relative,
@@ -2015,7 +2147,10 @@ class SystemAssay:
                 raw = self._measurement_values(row, selected)
                 point = positions.get(row.seed_id)
                 identity = (names[row.frame_idx], row.seed_id, *point) if point is not None else None
-                manual, excluded = self._measurement_exclusions(pid, identity, selected)
+                if row.seed_id in left_out:
+                    manual, excluded = {'all'}, self.metrics.keys()
+                else:
+                    manual, excluded = self._measurement_exclusions(pid, identity, selected)
                 record.update({metric: None if metric in excluded else value for metric, value in raw.items()})
                 record.update(total_components=scope, measurement_excluded='all' in manual,
                               excluded_metrics=','.join(metric for metric in self.metrics if metric in excluded))
@@ -2061,8 +2196,11 @@ class SystemAssay:
                            or r['hours_from_reference'] is not None]
                 if records:
                     aligned[mode] = suffix, records
+        self.unsaved = False
         if not aligned:
             return
+        self.status.set('')
+        self.group_editor.pending.pack_forget()
         app = self.app
         snapshot = app._collect_session_data()
         debug = self.save_masks.get()
@@ -2111,34 +2249,36 @@ class SystemAssay:
         self.app._write_rows(out/f'{slug}_measurements_{suffix}.csv', _named_groups(records))
         all_curves, all_endpoints = [], []
         for metric, label in self.metrics.items():
-            # Group means and statistics include filled nights (when filling is on); seedling charts
-            # draw them dashed beside the measured values.
-            tracks = assay_tracks(records, metric, night_fills=True)
             # Totals summed from different root parts are kept apart.
             cohorts = sorted(total_cohorts.items()) if metric == self.total_metric else [('', records)]
             for index, (scope, cohort) in enumerate(cohorts, 1):
-                cohort_tracks = assay_tracks(cohort, metric, night_fills=True) if len(cohorts) > 1 else tracks
-                measured_tracks = assay_tracks(cohort, metric)
                 name = metric_name(label) + (f' (selection {index})' if len(cohorts) > 1 else '')
-                nights = _colour_nights(cohort, metric, mode)
-                chart = assay_chart(cohort_tracks, label, mode, groups=groups, scope=scope, metric=metric,
-                                    nights=nights)
+                # Group means and statistics include filled nights (when filling is on); seedling charts
+                # draw them dashed beside the measured values. With conditions, each gets its own panel.
+                chart = _by_condition(lambda part: assay_chart(
+                    assay_tracks(part, metric, night_fills=True), label, mode, groups=groups, scope=scope,
+                    metric=metric, nights=_colour_nights(part, metric, mode)), cohort)
                 chart.savefig(out/f'{file_name(name)} for all groups.png')
-                estimates = assay_crossing_estimates(cohort, metric)
-                fills = assay_night_fills(cohort, metric)
-                cohort_groups = {r['group'] for r in cohort}
-                for group in sorted(cohort_groups):
-                    chart = assay_chart(measured_tracks, label, mode, groups=groups, scope=scope, metric=metric,
-                                        estimates=estimates, fills=fills, group=group,
-                                        nights=_colour_nights([r for r in cohort if r['group'] == group],
-                                                              metric, mode))
+                for group in sorted({r['group'] for r in cohort}):
+                    chart = _by_condition(lambda part: assay_chart(
+                        assay_tracks(part, metric), label, mode, groups=groups, scope=scope, metric=metric,
+                        estimates=assay_crossing_estimates(part, metric), fills=assay_night_fills(part, metric),
+                        group=group, nights=_colour_nights(part, metric, mode)),
+                        [r for r in cohort if r['group'] == group])
                     chart.savefig(out/f'{file_name(name)} for group {file_name(group)}.png')
-                curves, endpoints = assay_statistics(cohort_tracks, metric, cohort_groups)
-                all_curves.extend(dict(row, total_components=scope) for row in curves)
+                # Groups are compared within each condition.
+                endpoints = []
+                for condition, part in _condition_parts(cohort):
+                    within = {} if condition is None else {'condition': condition}
+                    curves, ends = assay_statistics(assay_tracks(part, metric, night_fills=True), metric,
+                                                    {r['group'] for r in part})
+                    all_curves.extend({**within, **row, 'total_components': scope} for row in curves)
+                    endpoints.extend({**within, **row} for row in ends)
                 all_endpoints.extend(dict(row, total_components=scope) for row in endpoints)
                 if endpoints:
-                    chart = endpoint_figure(endpoints, metric, 'hours_from_reference', self.metrics,
-                                            f'Hours {mode.lower()}', scope=scope)
+                    chart = _by_condition(lambda rows: endpoint_figure(
+                        rows, metric, 'hours_from_reference', self.metrics, f'Hours {mode.lower()}', sorted(groups),
+                        scope=scope), endpoints, share_x=False)
                     chart.savefig(out/f'{file_name(name)} at 24-hour intervals.png')
             if tick is not None:
                 tick()
@@ -2148,6 +2288,22 @@ class SystemAssay:
         for rows, name in ((all_curves, 'curve_statistics'), (all_endpoints, 'endpoint_statistics')):
             if rows:
                 self.app._write_rows(out/f'{slug}_{name}_{suffix}.csv', _named_groups(rows))
+
+
+def _condition_parts(records):
+    """[(condition, its records)] when the records carry conditions, else [(None, records)]."""
+    if not records or 'condition' not in records[0]:
+        return [(None, records)]
+    return [(condition, [r for r in records if r['condition'] == condition])
+            for condition in sorted({r['condition'] for r in records})]
+
+
+def _by_condition(draw, records, *, share_x=True):
+    """The chart draw(records) makes; with conditions in the records, one panel of it per condition."""
+    parts = dict(_condition_parts(records))
+    if None in parts:
+        return draw(records)
+    return condition_panels(parts, lambda condition: draw(parts[condition]), share_x=share_x)
 
 
 def _colour_nights(records, metric, mode):
@@ -2809,11 +2965,11 @@ class CombinedTab:
         if not keys or self.app.inputs_locked():
             return
         current = self.selection.rows[keys[0]]['name']
-        name = simpledialog.askstring('Rename group', f'Combined group name for {len(keys)} row'
-                                      f'{"s" if len(keys) > 1 else ""}', initialvalue=current, parent=self.app)
-        if not name or not name.strip():
+        name = ask_label(self.app, 'Rename group', f'Combined group name for {len(keys)} row'
+                         f'{"s" if len(keys) > 1 else ""}', current,
+                         [row['name'] for row in self.selection.rows.values()], snap=True)
+        if not name:
             return
-        name = name.strip()
         others = [key for key in self.selection.merged_with(name) if key not in keys]
         if self.selection.rename(keys, name):
             entry = next(e for e in self.selection.summary() if e['group'] == name)
@@ -2836,8 +2992,8 @@ class SpiroApp(SpiroBase):
     """Alternative UI that uses the original scale, drift, and germination tools."""
 
     def __init__(self):
-        # The base window reads the palette, fonts and button class while it builds, so swap them first.
-        use_palette(sys.modules[__name__], spiro_style, spiro_live)
+        # The base window reads the fonts and button class while it builds, so swap them first.
+        use_sleek_style(sys.modules[__name__], spiro_style, spiro_live)
         super().__init__()
 
     def _build_ui(self):
@@ -2899,7 +3055,7 @@ class SpiroApp(SpiroBase):
         reading.pack(side='left', fill='both', expand=True)
         article = tk.Text(reading, wrap='word', width=1, height=1, bg=BG, fg=FG, borderwidth=0,
                           highlightthickness=0, padx=8, pady=10, font=('Segoe UI', 12),
-                          selectbackground='#2c3a26', selectforeground=HEADING, exportselection=False)
+                          selectbackground=SELECTED, selectforeground=HEADING, exportselection=False)
         scroll = ttk.Scrollbar(reading, orient='vertical', command=article.yview)
         article.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
@@ -3227,7 +3383,7 @@ class SpiroApp(SpiroBase):
                 pil, scale, pad, crop, self._drift_pan, (rows, cols) = _preview_geometry(
                     image, viewport, self._drift_zoom, self._drift_pan, self._drift_interior.get())
                 self._drift_viewports[canvas] = (scale, pad, crop, pil.size)
-                canvas._drift_photo = piltk(pil)
+                canvas._drift_photo = rounded_piltk(pil, canvas)
                 canvas.create_image(*pad, anchor='nw', image=canvas._drift_photo)
                 if canvas is self._drift_reg_c:
                     self._crop_view = (image.shape[1], image.shape[0]), (cols.start, rows.start)
@@ -3541,7 +3697,7 @@ class SpiroApp(SpiroBase):
         groups = sidebar.step('Select groups')
         self.germ_groups = GroupEditor(
             self, groups, lambda: self.plate_rois.get(self._seed_plate_var.get(), []),
-            self._save_germ_groups, lambda: True, lambda: self._seed_viewer)
+            self._save_germ_groups, lambda: True, lambda: self._seed_viewer, redraw=self._show_germ_editing)
         subset = sidebar.step('Trim the time-lapse')
         (ranges, self._track_subset, self._track_first, self._track_last, fields,
          self._track_subset_btn) = self._build_frame_range(subset, self._track_range_edited)
@@ -3629,11 +3785,14 @@ class SpiroApp(SpiroBase):
         body.columnconfigure(0, weight=1)
         self._germ_table = ttk.Frame(body)
         self._germ_table.grid(row=0, column=0, sticky='nsew')
-        columns = ('Group', 'Seed', 'Germinated', 'Frame', 'Elapsed h')
+        columns = ('Include', 'Group', 'Condition', 'Seed', 'Germinated', 'Frame', 'Elapsed h')
         self._germ_tree = ttk.Treeview(self._germ_table, columns=columns, show='headings')
-        for column, width in zip(columns, (220, 70, 110, 80, 100)):
+        for column, width in zip(columns, (70, 220, 160, 70, 110, 80, 100)):
             self._germ_tree.heading(column, text=column)
-            self._germ_tree.column(column, width=width, anchor='w' if column == 'Group' else 'center')
+            self._germ_tree.column(column, width=width, anchor='w' if column in ('Group', 'Condition') else 'center')
+        self._germ_tree.tag_configure('excluded', foreground='#909090')
+        self._germ_tree.bind('<Button-1>', self._germ_tree_click)
+        self._germ_tree.bind('<space>', self._germ_tree_toggle)
         scrollbar = ttk.Scrollbar(self._germ_table, orient='vertical', command=self._germ_tree.yview)
         self._germ_tree.configure(yscrollcommand=scrollbar.set)
         self._germ_tree.pack(side='left', fill='both', expand=True)
@@ -3657,17 +3816,85 @@ class SpiroApp(SpiroBase):
         self._seed_zoom, self._seed_pan = 1.0, (0.0, 0.0)
         self._germ_view.trace_add('write', lambda *_: self._germ_view_changed())
 
+    @staticmethod
+    def _only_labels_differ(old, new):
+        """True when the groups differ in their names or conditions alone, which changes no measurement."""
+        def without(rois):
+            return [{key: value for key, value in roi.items() if key not in ('name', 'condition')} for roi in rois]
+        return without(old) == without(new)
+
+    def _relabel_plate(self, pid, rois):
+        """Give the germination groups of a plate, and their seeds, the names and conditions in rois."""
+        labels = {roi['id']: (roi['name'], roi.get('condition', '')) for roi in rois}
+        self.plate_rois[pid] = [dict(roi, name=labels[roi['id']][0], condition=labels[roi['id']][1])
+                                if roi['id'] in labels else roi for roi in self.plate_rois.get(pid, [])]
+        results = self.plate_germ.get(pid, {})
+        for seed in self.plate_seeds.get(pid, []):
+            if seed.get('roi_id') in labels:
+                name = labels[seed['roi_id']][0]
+                seed['genotype'], seed['label'] = name, f'{name} ({pid})'
+                if seed['id'] in results:
+                    results[seed['id']].genotype = seed['label']
+
+    def _all_groups(self):
+        return [roi for rois in [*self.plate_rois.values(), *(rois for system in self.systems.values()
+                                                              for rois in system.groups.values())]
+                for roi in rois]
+
+    def _known_conditions(self):
+        """Every condition given to a group on any plate in this session, once each, for picking again."""
+        return unique_labels(roi.get('condition', '') for roi in self._all_groups())
+
+    def _known_group_names(self):
+        """Every group name on any plate in this session, once each, for picking again."""
+        return unique_labels(roi['name'] for roi in self._all_groups())
+
+    def _respell_everywhere(self, field, text):
+        """Spell a group name or condition as text on every plate and in every assay (see respell)."""
+        if not text:
+            return 0
+        changed = 0
+        for pid, rois in list(self.plate_rois.items()):
+            copy = self._copy_rois(rois)
+            if respell(copy, field, text):
+                self._relabel_plate(pid, copy)      # keeps the germination seeds' group names in step
+                changed += 1
+        for system in self.systems.values():
+            changed += sum(respell(rois, field, text) for rois in system.groups.values())
+        if changed:
+            self._conditions_changed()
+        return changed
+
+    def _unsaved_assays(self):
+        return {system.name: system.export for system in self.systems.values()
+                if getattr(system, 'unsaved', False) and system.results}
+
+    def _conditions_changed(self):
+        """Conditions only label the groups: charts are drawn again, results stay."""
+        self._clear_germ_charts()
+        for system in self.systems.values():
+            system._data_changed()
+            if system.view.get() == 'Measurements':
+                system._refresh_measurements()
+            elif system.view.get() != 'Plate preview':
+                system.render()
+        if self._germ_view.get() == SEED_TABLE_VIEW:
+            self._refresh_germ_table()
+        self._autosave_session()
+
     def _save_germ_groups(self, rois):
         pid = self._seed_plate_var.get()
         if not pid:
             return
+        if self._only_labels_differ(self._copy_rois(self.plate_rois.get(pid, [])), self._copy_rois(rois)):
+            self._relabel_plate(pid, rois)
+            self._conditions_changed()
+            self._seed_render()
+            return
         self.plate_rois[pid] = self._copy_rois(rois)
         seeds = []
         for seed in self.plate_seeds.get(pid, []):
-            point = (float(seed['cx']), float(seed['cy']))
-            hits = [r for r in rois if self._roi_contains(r, point)]
-            same = next((r for r in hits if r['id'] == seed.get('roi_id')), None)
-            roi = same or (hits[0] if hits else None)
+            roi = self._roi_for(rois, (float(seed['cx']), float(seed['cy'])), seed.get('roi_id'))
             if roi:
                 seeds.append(dict(seed, roi_id=roi['id'], genotype=roi['name'], color=roi['color'],
                                   label=f'{roi["name"]} ({pid})'))
@@ -3736,10 +3963,12 @@ class SpiroApp(SpiroBase):
 
     def _show_germ_editing(self):
         self._seed_viewer.delete('group_handle')
+        self._seed_viewer.delete('group_highlight')
         if self._germ_view.get() != 'Plate preview':
             return
         if self._germ_preview_editable():
             _, pad, _, size = self._seed_zoom_geometry
+            self.germ_groups.highlight(self._germ_to_canvas, pad, size)
             self.germ_groups.handles(self._germ_to_canvas, pad, size)
             self._seed_preview_hint.set('Drag to draw or resize a group · Click a seed to remove · Right-click to add · Scroll to zoom')
         elif self.inputs_locked():

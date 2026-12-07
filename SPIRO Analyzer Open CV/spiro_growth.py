@@ -116,11 +116,22 @@ LATERAL_COURSE_COST = 20.0
 # hidden by the shoot, keeps the previous top.
 BORDER_WOBBLE_CM = 0.1
 HIDDEN_TOP_COVER = 0.6
+# Root/shoot border in daylight, from three cues along the stem: the green fading, the stem widening into
+# the hairy collet, and a bend. Weights fitted to 143 hand-marked seedlings in three experiments
+# (SPIRO-Analyzer-AI, root_shoot_border v1): mean error 0.35 mm, against 0.61 mm for colour alone.
+BORDER_LEAF_GREEN = 25.0     # green minus blue of leaves and upper hypocotyl: the stem search starts there
+BORDER_SEARCH_BELOW_CM = 0.2 # the border may also lie this far down the trace (which then is cut back)
+BORDER_REACH_MM = 0.5        # each cue compares this stretch above and below a point
+BORDER_COLOUR_WEIGHT = 0.5   # per 8 units of green minus blue lost across the point
+BORDER_WIDTH_WEIGHT = 2.0    # per stem width (around the point) relative to the root's
+BORDER_BEND_WEIGHT = 0.25    # per 30 degrees of bend
 # Hours without an observation over which the tolerated sideways shift of a root's
 # course grows to twice the usual tolerance (roots slide on the agar as plants grow).
 ROOT_SHIFT_HOURS = 24.0
 # An adventitious trace lying mostly within this distance of the shoot follows a leaf edge.
 SHOOT_EDGE_CM = 0.1
+# An adventitious root descends from where it starts by at least this fraction of its length.
+ADVENTITIOUS_DESCENT = 0.5
 
 
 def _row_ridges(gray, contrast, reach, top=0, bottom=None):
@@ -1031,71 +1042,91 @@ def _restore_lateral_tips(root, labels, component, excluded, delta, threshold, o
     return root | restored, restored
 
 
-def _colour_step(values, arc, stem_end, scale, contrast=8.0):
-    """Where values along crown..root fall from shoot green to root white, as an index before stem_end.
+def _border_index(line, arc, greenness, width, scale):
+    """Index of the root/shoot border on a stem line running from shoot tissue down into the root.
 
-    One step is fitted (least squares, greener above). It counts only when the millimetre above it is
-    clearly greener than the millimetre below; a gradual or absent change gives None.
+    Each point is scored on three cues over the half millimetre above and below it: how much green is lost
+    across it, how wide the stem is around it relative to the root (the hairy collet is the widest part),
+    and how sharply the stem bends there. The first 0.3 mm (the crown itself) is not a candidate.
     """
-    first = int(np.searchsorted(arc, .03 * scale))     # not in the crown itself
-    if stem_end - first < 2:
-        return None
-    total, squares = np.cumsum(values), np.cumsum(values ** 2)
-    k = np.arange(max(1, first), stem_end)
-    n = len(values)
-    above_mean, below_mean = total[k - 1] / k, (total[-1] - total[k - 1]) / (n - k)
-    error = (squares[k - 1] - total[k - 1] * above_mean) + (squares[-1] - squares[k - 1]
-                                                             - (total[-1] - total[k - 1]) * below_mean)
-    error[above_mean <= below_mean] = np.inf
-    if not np.isfinite(error).any():
-        return None
-    step = int(k[np.argmin(error)])
-    window = .1 * scale
-    index = np.arange(n)
-    above = values[(index < step) & (arc >= arc[step] - window)]
-    below = values[(index >= step) & (arc <= arc[step] + window)]
-    return step if above.mean() - below.mean() >= contrast else None
+    reach = BORDER_REACH_MM * scale / 10
+    green = cv2.GaussianBlur(greenness[line[:, 1], line[:, 0]].astype(np.float32).reshape(-1, 1), (1, 5), 0).ravel()
+    stem = width[line[:, 1], line[:, 0]].astype(float)
+    root_width = max(1.0, float(np.median(stem[len(stem) // 2:])))
+    n = len(line)
+    score = np.full(n, -np.inf)
+    for k in np.flatnonzero(arc >= .03 * scale):
+        above = (arc >= arc[k] - reach) & (arc < arc[k])
+        below = (arc > arc[k]) & (arc <= arc[k] + reach)
+        colour = green[above].mean() - green[below].mean() if above.any() and below.any() else 0.0
+        bulge = stem[np.abs(arc - arc[k]) <= reach / 2].mean() / root_width
+        before = line[np.searchsorted(arc, arc[k] - reach)]
+        after = line[min(n - 1, np.searchsorted(arc, arc[k] + reach))]
+        u, v = line[k] - before, after - line[k]
+        bend = 0.0
+        if np.hypot(*u) and np.hypot(*v):
+            bend = np.degrees(np.arccos(np.clip(u @ v / np.hypot(*u) / np.hypot(*v), -1, 1)))
+        score[k] = (BORDER_COLOUR_WEIGHT * colour / 8 + BORDER_WIDTH_WEIGHT * bulge
+                    + BORDER_BEND_WEIGHT * bend / 30)
+    return int(np.argmax(score))
 
 
-def _root_stem(plant, shoot, path, center, greenness, guide_start, native_scale, scale):
-    """The stretch of root between the start of the trace and the shoot, border first, or None.
+def _start_at_border(plant, shoot, path, center, greenness, guide_start, native_scale, scale):
+    """The primary trace, starting at the root/shoot border.
 
-    The root mask leaves out the shoot and a margin around it, so the trace starts below the shoot,
-    and the shoot found by colour runs down the stem past the hypocotyl. Following the stem from the
-    trace to the crown, the root/shoot border is where the green-yellow hypocotyl turns into the white
-    root. Without daylight colour (or a clear change) the border of the previous trace is kept, else the
-    trace is joined to the edge of the shoot.
+    The root mask leaves out the shoot and a margin around it, so the trace usually starts some way
+    below the border, and sometimes in the hypocotyl. In daylight the stem is followed from the trace up
+    to the nearest leaf-coloured tissue, and the border is placed on that stem or up to
+    BORDER_SEARCH_BELOW_CM into the trace (_border_index): the trace is extended up to it or cut back to
+    it. Without daylight colour the border of the previous trace is kept, else the trace is joined to the
+    edge of the shoot.
     """
     if len(path) < 2:
-        return None
+        return path
     start = np.rint(path[0]).astype(int)
     if not plant[start[1], start[0]]:
-        return None
-    ys, xs = np.nonzero(plant)
-    nearest = np.argmin(np.hypot(xs - center[0], ys - center[1]))
-    crown = np.array((xs[nearest], ys[nearest]))
-    if np.hypot(*(crown - start)) <= 2:
-        return None
+        return path
     width = cv2.distanceTransform(plant.astype(np.uint8), cv2.DIST_L2, 5)
     # Cheaper along the middle of the stem, so the route follows its centre line.
     router = MCP_Geometric(np.where(plant, 1 / (width + .5), np.inf))
-    costs, _ = router.find_costs([tuple(start[::-1])], [tuple(crown[::-1])])
-    if not np.isfinite(costs[crown[1], crown[0]]):
-        return None
-    route = np.array(router.traceback(tuple(crown[::-1])))[::-1, ::-1]    # crown .. trace start, as x, y
-    arc = _arc_length(route)
-    if arc[-1] > scale:          # longer than any hypocotyl: the route left this seedling's stem
-        return None
-    stem_end = len(route) - 1    # the trace's own first point
-    border = None
+    costs, _ = router.find_costs([tuple(start[::-1])])
+
+    def stem_from(crown):
+        """Route from crown (row, column) down to the trace start, as x, y; None when it leaves the stem."""
+        if not np.isfinite(costs[crown[0], crown[1]]):
+            return None
+        route = np.array(router.traceback((int(crown[0]), int(crown[1]))))[::-1, ::-1]
+        return route if _arc_length(route)[-1] <= scale else None     # no hypocotyl is longer than 1 cm
+
+    def joined(route, border):
+        """The trace starting at route[border], extended up the route or cut back into the trace."""
+        stem_end = len(route) - 1                                     # the trace's own first point
+        if border >= stem_end:
+            return path[border - stem_end:]
+        return np.vstack((route[border:stem_end].astype(path.dtype), path))
+
     if greenness is not None:
-        root = np.rint(path[1:]).astype(int)
-        root_arc = arc[-1] + np.cumsum(np.hypot(*np.diff(np.vstack((route[-1:], root)), axis=0).T))
-        root = root[root_arc <= arc[-1] + .1 * scale]
-        line = np.vstack((route, root))
-        border = _colour_step(greenness[line[:, 1], line[:, 0]],
-                              np.concatenate((arc, root_arc[:len(root)])), stem_end, scale)
-    if border is None and guide_start is not None:
+        leaf = np.argwhere((shoot | (greenness >= BORDER_LEAF_GREEN)) & np.isfinite(costs))
+        route = stem_from(leaf[np.argmin(costs[leaf[:, 0], leaf[:, 1]])]) if len(leaf) else None
+        if route is not None:
+            arc = _arc_length(route)
+            root = np.rint(path[1:]).astype(int)
+            root_arc = arc[-1] + np.cumsum(np.hypot(*np.diff(np.vstack((route[-1:], root)), axis=0).T))
+            below = root_arc <= arc[-1] + BORDER_SEARCH_BELOW_CM * scale
+            border = _border_index(np.vstack((route, root[below])), np.concatenate((arc, root_arc[below])),
+                                   greenness, width, scale)
+            return joined(route, border)
+    # Night, or no stem up to leaf-coloured tissue: route to the plant pixel nearest the seed.
+    ys, xs = np.nonzero(plant)
+    nearest = np.argmin(np.hypot(xs - center[0], ys - center[1]))
+    if np.hypot(xs[nearest] - start[0], ys[nearest] - start[1]) <= 2:
+        return path
+    route = stem_from((ys[nearest], xs[nearest]))
+    if route is None:
+        return path
+    stem_end = len(route) - 1
+    border = None
+    if guide_start is not None:
         distance = np.hypot(*(route - guide_start).T)
         if distance.min() <= 3 * native_scale:
             border = int(np.argmin(distance))
@@ -1103,8 +1134,8 @@ def _root_stem(plant, shoot, path, center, greenness, guide_start, native_scale,
         inside = np.flatnonzero(shoot[route[:, 1], route[:, 0]])
         border = int(inside[-1]) + 1 if inside.size else None
     if border is None or border >= stem_end:
-        return None
-    return route[border:stem_end].astype(path.dtype)
+        return path
+    return joined(route, border)
 
 
 def _keep_hidden_top(path, prior, center, hidden, native_scale, scale, greenness=None, contrast=8.0):
@@ -1114,7 +1145,7 @@ def _keep_hidden_top(path, prior, center, hidden, native_scale, scale, greenness
     lower along the previous primary and most of the skipped stretch is covered by the shoot (a leaf
     lying against the upper root), that stretch is kept. Over background, the crown has lifted or
     moved and the new start stands. The skipped stretch must still look like root: daylight colour
-    not clearly greener than the root just below the new start (the contrast of _colour_step), as a
+    not clearly greener than the root just below the new start (by `contrast` green minus blue), as a
     top that had run up into the green hypocotyl is also covered by the shoot. Without colour (night)
     nothing is kept.
     """
@@ -1140,6 +1171,8 @@ def _keep_hidden_top(path, prior, center, hidden, native_scale, scale, greenness
                           >= contrast):
         return path
     return np.vstack((prior[:nearest], path)).astype(path.dtype)
+
+
 
 
 def _trim_shoot_at_root(region, primary, sx, sy, scale):
@@ -1235,6 +1268,10 @@ def _plant_measurement(labels, stats, component, colored, template, center, sx, 
         from_shoot = cv2.distanceTransform((~shoot).astype(np.uint8), cv2.DIST_L2, 5)
         adventitious = [axis for axis in adventitious
                         if np.mean(from_shoot[axis[:, 1], axis[:, 0]] <= SHOOT_EDGE_CM * scale) < .5]
+    # A root from the crown grows down the agar. A trace that leads up or sideways from the crown is a
+    # leaf or petiole, also at night, when neither colour nor the shoot outline can show it.
+    adventitious = [axis for axis in adventitious
+                    if axis[:, 1].max() - axis[0, 1] >= ADVENTITIOUS_DESCENT * _arc_length(axis.astype(float))[-1]]
     greenness = colored[3][y:bottom, x:right] if colored is not None and len(colored) > 3 else None
     if adventitious and greenness is not None and len(path) > 1:
         # In daylight, a trace clearly greener than the primary is hypocotyl or a pale leaf.
@@ -1242,10 +1279,8 @@ def _plant_measurement(labels, stats, component, colored, template, center, sx, 
         adventitious = [axis for axis in adventitious
                         if np.median(greenness[axis[:, 1], axis[:, 0]]) < root_colour + 8.0]
     guide_start = local_prior[0] if local_prior is not None and len(local_prior) else None
-    stem = _root_stem(plant, shoot, path, (center[0] - x, center[1] - y), greenness, guide_start,
-                      max(sx, sy), scale)
-    if stem is not None:
-        path = np.vstack((stem, path))
+    path = _start_at_border(plant, shoot, path, (center[0] - x, center[1] - y), greenness, guide_start,
+                            max(sx, sy), scale)
     if keep_primary and shoot.any():
         path = _keep_hidden_top(path, local_prior, (center[0] - x, center[1] - y), near_shoot, max(sx, sy), scale,
                                 greenness)
@@ -2057,7 +2092,9 @@ def track_growth(plate_id, seeds, germination, seed_measurements, frames, images
             for label in sorted(shared_roots):
                 owners = sorted({sid for sid, choice in choices.items() if choice == label}
                                 | root_claims.get(label, set()))
-                if any(choices.get(sid) != label for sid in owners):
+                # A seedling whose seed lies on a separate piece (a crown
+                # detached from its root) still owns its traced root here.
+                if any(choices.get(sid) != label and sid not in root_claims.get(label, ()) for sid in owners):
                     continue
                 split = _split_shared(labels, stats, label, owners, templates, guides, sx, sy)
                 if split is not None:

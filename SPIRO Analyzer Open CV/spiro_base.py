@@ -7,7 +7,7 @@ the SPIRO Analyzer interface on top of SpiroBase.
 """
 
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
+from tkinter import ttk, filedialog, messagebox
 import tkinter.font as tkfont
 import cv2
 import numpy as np
@@ -30,8 +30,8 @@ from spiro_scale   import detect_scale_bar, px_per_cm_from_points
 from spiro_drift   import DriftResult, compute_drift_async, apply_warp, scale_warp
 from spiro_seeds   import (detect_seeds_in_roi, number_in_groups, track_seeds_fullres, GerminationResult, SeedMeasurement,
                             detect_all_germinations, DEFAULT_PERIM_THRESH, DEFAULT_PERSIST_N)
-from spiro_charts  import (file_name, germination_events, germination_figure, germination_t50_table,
-                           white_chart_exports)
+from spiro_charts  import (condition_panels, file_name, germination_events, germination_figure,
+                           germination_t50_table, group_colors, seeds_in_condition, white_chart_exports)
 from spiro_combine import ANALYSIS, GERMINATION_PER_SEED, LEGACY_SESSION_FOLDERS, PARAMETERS, SESSION_FOLDER
 
 
@@ -45,21 +45,92 @@ def piltk(image):
     return ImageTk.PhotoImage(image)
 
 
+# Corner radius of plate previews and charts, in screen pixels, as on the SPIRO imager.
+PREVIEW_RADIUS = 14
+
+
+def _corner(radius):
+    """Anti-aliased mask of a top-left rounded corner, radius × radius."""
+    big = Image.new('L', (radius * 8, radius * 8), 0)
+    ImageDraw.Draw(big).ellipse((0, 0, radius * 8 - 1, radius * 8 - 1), fill=255)
+    return big.resize((radius * 2, radius * 2), Image.LANCZOS).crop((0, 0, radius, radius))
+
+
+def rounded_piltk(image, canvas, radius=PREVIEW_RADIUS):
+    """A Pillow image as a Tk photo with rounded corners on the canvas background."""
+    return ImageTk.PhotoImage(rounded_image(image, canvas, radius))
+
+
+def rounded_image(image, canvas, radius=PREVIEW_RADIUS):
+    """A copy of a Pillow image with its corners rounded off onto the canvas background."""
+    image = image.convert('RGB')
+    w, h = image.size
+    radius = min(radius, w // 2, h // 2)
+    if radius >= 2:
+        background = Image.new('RGB', (radius, radius), tuple(v // 257 for v in canvas.winfo_rgb(canvas.cget('bg'))))
+        corner = _corner(radius)
+        for flip, x, y in ((None, 0, 0), (Image.FLIP_LEFT_RIGHT, w - radius, 0),
+                           (Image.FLIP_TOP_BOTTOM, 0, h - radius), (Image.ROTATE_180, w - radius, h - radius)):
+            mask = corner if flip is None else corner.transpose(flip)
+            patch = Image.composite(image.crop((x, y, x + radius, y + radius)), background, mask)
+            image.paste(patch, (x, y))
+    return image
+
+
+# Frames drawn as rounded boxes (see spiro_style): their style background shows only in the corners, so
+# widgets on them sit on the box's fill, given here by style name.
+ROUNDED_FRAME_FILL = {}
+
+
+def visible_background(widget):
+    """The colour a widget shows behind its children."""
+    try:
+        if isinstance(widget, ttk.Widget):
+            name = str(widget.cget('style')) or widget.winfo_class()
+            return ROUNDED_FRAME_FILL.get(name) or ttk.Style(widget).lookup(name, 'background') or BG
+        return widget.cget('bg')
+    except tk.TclError:
+        return BG
+
+
+def crisp_text():
+    """Let Windows draw text at the screen's full resolution on scaled displays.
+
+    Without this, Windows paints the window at 100 % and stretches it, which blurs text.
+    GDI scaling keeps every size the same, so the layout does not change. Call before the first window.
+    """
+    try:
+        import ctypes
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-5))   # UNAWARE_GDISCALED
+    except (AttributeError, OSError):
+        pass    # not Windows, or Windows older than 10 (1809)
+
+
 def playback_delay(speed):
     """Milliseconds between frames for a playback speed from 1 (slow) to 10 (fast)."""
     return max(50, 1100 - int(speed) * 100)
 
-# SPIRO design tokens (local GUI theme)
-BG       = '#0b0b0b'     # very dark grey primary background
-BG2      = '#111111'     # panels / toolbar
-BG3      = '#232622'     # widgets / buttons
-BG4      = '#2e322c'     # hover
-BORDER   = '#242424'     # dark grey borders/separators
-PANEL    = '#191c18'     # sidebar step / settings cards (lifted from BG for contrast)
-PANEL_BORDER = '#30362d'
-SPIRO_G  = '#6fbe44'     # highlighted SPIRO green
-SPIRO_GD = '#5aa936'
-FG       = '#8f938d'     # softer darker grey text
+# SPIRO design tokens, after the SPIRO imager's web interface: neutral greys and a bright green.
+BG       = '#383838'     # page
+BG2      = '#383838'     # toolbars
+BG3      = '#4a4a4a'     # widgets / buttons
+BG4      = '#575757'     # hover
+PRESSED  = '#2f4a24'     # a button held down: dark green
+# Green (primary) buttons: the duller front face of the SPIRO icon (75 % along the progress gradient),
+# with white text; lighter on hover, darker when held down.
+BUTTON_GREEN = '#6d9932'
+BUTTON_GREEN_HOVER = '#7aa83c'
+PRESSED_PRIMARY = '#4f7628'
+BORDER   = '#4f4f4f'     # borders/separators
+PANEL    = '#2a2a2a'     # sidebar cards and tables, like the imager's control card
+PANEL_BORDER = '#2a2a2a'
+SPIRO_G  = '#99d100'     # SPIRO green: all green text and borders (the lit face of the SPIRO icon)
+SPIRO_GD = '#81c50e'     # its shaded face, for hover
+# Progress bars run from black at 0 % to SPIRO green at 100 %, through the faces of the SPIRO icon.
+PROGRESS_GRADIENT = ((0, '#000000'), (.4, '#1d3b17'), (.75, '#6d9932'), (.88, '#81c50e'), (1, SPIRO_G))
+FG       = '#d4d4d4'     # body text
+DISABLED_FG = '#7d7d7d'  # inactive text, as in the imager's menu
+SELECTED = '#2f4a24'     # selected table rows and text
 ACCENT   = SPIRO_G
 GREEN    = SPIRO_G
 YELLOW   = SPIRO_G      # scale bar / active values now green
@@ -88,12 +159,13 @@ UI_FONT_SM      = (FONT_NAME, SMALL_FONT_SIZE)
 class RoundedButton(tk.Canvas):
     """Small dependency-free rounded button for the SPIRO dark theme."""
     def __init__(self, parent, text='', command=None, width=None, height=40,
-                 primary=False, radius=9, **kwargs):
+                 primary=False, radius=PREVIEW_RADIUS, **kwargs):
         self.command = command
         self.text = text
         self.primary = primary
         self.radius = radius
         self._hover = False
+        self._held = False
         font = kwargs.pop('font', UI_FONT)
         # Estimate width from text when not explicitly provided.
         if width is None:
@@ -109,28 +181,49 @@ class RoundedButton(tk.Canvas):
         self.bind('<ButtonPress-1>', self._on_press)
         self.bind('<ButtonRelease-1>', self._on_release)
         self.bind('<Configure>', lambda e: self._draw())
+        self.bind('<Map>', self._match_background, add='+')
         self._draw()
 
-    def _round_rect(self, x1, y1, x2, y2, r, **kw):
-        points = [x1+r,y1, x2-r,y1, x2,y1, x2,y1+r, x2,y2-r, x2,y2,
-                  x2-r,y2, x1+r,y2, x1,y2, x1,y2-r, x1,y1+r, x1,y1]
-        return self.create_polygon(points, smooth=True, **kw)
+    def _match_background(self, _event=None):
+        """Corners in the colour of what the button sits on, whatever bg it was given."""
+        background = visible_background(self.master)
+        if background != str(self.cget('bg')):
+            tk.Canvas.configure(self, bg=background)
+            self._draw()
+
+    def _round_rect(self, x1, y1, x2, y2, r, fill, outline, width=1):
+        """An anti-aliased rounded rectangle (Tk's own canvas shapes have jagged edges)."""
+        s = 4
+        w, h = int(self.winfo_width()), int(self.winfo_height())
+        if x2 <= x1 or y2 <= y1:
+            return None     # not laid out yet: drawn again on <Configure>
+        key = (w, h, x1, y1, x2, y2, r, fill, outline, self.cget('bg'))
+        if getattr(self, '_shape_key', None) != key:
+            background = tuple(v // 257 for v in self.winfo_rgb(self.cget('bg')))
+            big = Image.new('RGB', (w * s, h * s), background)
+            ImageDraw.Draw(big).rounded_rectangle((x1 * s, y1 * s, (x2 + 1) * s - 1, (y2 + 1) * s - 1), r * s,
+                                                  fill=fill, outline=outline, width=width * s)
+            self._shape_key, self._shape = key, ImageTk.PhotoImage(big.resize((w, h), Image.LANCZOS))
+        return self.create_image(0, 0, anchor='nw', image=self._shape)
 
     def _draw(self):
         self.delete('all')
         w = max(1, self.winfo_width()); h = max(1, self.winfo_height())
+        pressed = self._held and self._hover and self.command is not None
         if self.command is None:
-            fill, fg, outline = BG3, '#666b66', BORDER
+            fill, fg, outline = BG3, DISABLED_FG, BORDER
         elif self.primary:
-            fill = SPIRO_GD if self._hover else SPIRO_G
-            fg = '#000000'
-            outline = SPIRO_G
+            fill = PRESSED_PRIMARY if pressed else BUTTON_GREEN_HOVER if self._hover else BUTTON_GREEN
+            fg = '#ffffff'
+            outline = fill
+        elif pressed:
+            fill, fg, outline = PRESSED, SPIRO_G, SPIRO_G
         else:
             fill = BG4 if self._hover else BG3
             fg = FG
             outline = BORDER if not self._hover else SPIRO_GD
-        self._round_rect(1, 1, w-2, h-2, self.radius, fill=fill, outline=outline, width=1)
-        self.create_text(w//2, h//2, text=self.text, fill=fg, font=self._font)
+        self._round_rect(1, 1, w-2, h-2, max(0, min(self.radius, h // 2 - 1)), fill=fill, outline=outline, width=1)
+        self.create_text(w//2, h//2 + pressed, text=self.text, fill=fg, font=self._font)
 
     def _on_enter(self, event=None):
         self._hover = True; self._draw()
@@ -139,11 +232,15 @@ class RoundedButton(tk.Canvas):
         self._hover = False; self._draw()
 
     def _on_press(self, event=None):
-        self.move('all', 0, 1)
+        self._held = self._hover = True; self._draw()
 
     def _on_release(self, event=None):
+        # Like a standard button: releasing the mouse away from it cancels the click.
+        inside = event is None or (0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height())
+        clicked = self._held and inside
+        self._held = False
         self._draw()
-        if self.command:
+        if clicked and self.command:
             self.command()
 
     def configure(self, cnf=None, **kw):
@@ -325,6 +422,112 @@ class SpiroSlider(tk.Canvas):
     config = configure
 
 
+def gradient_strip(width, height, stops=None):
+    """A left-to-right RGB gradient through (position 0-1, '#rrggbb') stops: by default PROGRESS_GRADIENT."""
+    stops = stops or PROGRESS_GRADIENT
+    positions = [p for p, _ in stops]
+    colours = np.array([[int(c[i:i + 2], 16) for i in (1, 3, 5)] for _, c in stops], float)
+    t = np.linspace(0, 1, max(1, width))
+    line = np.stack([np.interp(t, positions, colours[:, k]) for k in range(3)], axis=-1)
+    strip = np.repeat(line[None].round().astype(np.uint8), max(1, height), axis=0)
+    return Image.fromarray(strip)
+
+
+class GradientBar(tk.Canvas):
+    """A rounded progress bar that reveals PROGRESS_GRADIENT, black at 0 % to SPIRO green at 100 %.
+
+    Takes the same calls as ttk.Progressbar here: bar['value'], configure(mode=, value=), start() and stop().
+    Indeterminate mode sweeps a short gradient segment back and forth.
+    """
+    SAMPLES = 4
+
+    def __init__(self, parent, length=192, thickness=10, mode='determinate', **kwargs):
+        kwargs.pop('style', None)
+        super().__init__(parent, width=length, height=thickness, bg=kwargs.pop('bg', BG),
+                         highlightthickness=0, bd=0, **kwargs)
+        self._value, self._mode, self._job, self._phase, self._interval = 0.0, mode, None, 0.0, 50
+        self._cache = None
+        self.bind('<Configure>', lambda _e: self._draw())
+
+    def __getitem__(self, key):
+        return self.cget(key)
+
+    def __setitem__(self, key, value):
+        self.configure(**{key: value})
+
+    def cget(self, key):
+        if key == 'value':
+            return self._value
+        if key == 'mode':
+            return self._mode
+        return super().cget(key)
+
+    def configure(self, cnf=None, **kw):
+        if cnf:
+            kw.update(cnf)
+        if 'value' in kw:
+            self._value = max(0.0, min(100.0, float(kw.pop('value'))))
+        if 'mode' in kw:
+            self._mode = str(kw.pop('mode'))
+        kw.pop('style', None)
+        if kw:
+            super().configure(**kw)
+        self._draw()
+
+    config = configure
+
+    def start(self, interval=50):
+        self.stop()
+        self._interval = max(10, int(interval))
+        self._tick()
+
+    def _tick(self):
+        self._phase = (self._phase + .02) % 2
+        self._draw()
+        self._job = self.after(self._interval, self._tick)
+
+    def stop(self):
+        if self._job is not None:
+            self.after_cancel(self._job)
+            self._job = None
+
+    def destroy(self):
+        self.stop()
+        super().destroy()
+
+    def _layers(self, w, h):
+        key = (w, h, self.cget('bg'))
+        if self._cache is None or self._cache[0] != key:
+            s = self.SAMPLES
+            background = tuple(v // 257 for v in self.winfo_rgb(self.cget('bg')))
+            trough = Image.new('RGB', (w * s, h * s), background)
+            ImageDraw.Draw(trough).rounded_rectangle((0, 0, w * s - 1, h * s - 1), h * s / 2, fill=PANEL)
+            # The gradient across the whole bar; the value decides how much of it shows.
+            self._cache = key, trough.resize((w, h), Image.LANCZOS), gradient_strip(w, h)
+        return self._cache[1:]
+
+    def _draw(self):
+        w = max(2, self.winfo_width() if self.winfo_ismapped() else int(super().cget('width')))
+        h = max(2, self.winfo_height() if self.winfo_ismapped() else int(super().cget('height')))
+        trough, gradient = self._layers(w, h)
+        if self._mode == 'indeterminate':
+            span = w * .3
+            position = self._phase if self._phase <= 1 else 2 - self._phase
+            x0, x1 = position * (w - span), position * (w - span) + span
+        else:
+            x0, x1 = 0, w * self._value / 100
+        image = trough.copy()
+        if x1 - x0 >= 1:
+            s = self.SAMPLES
+            mask = Image.new('L', (w * s, h * s), 0)
+            ImageDraw.Draw(mask).rounded_rectangle((x0 * s, 0, max(x0 * s + h * s, x1 * s) - 1, h * s - 1),
+                                                   h * s / 2, fill=255)
+            image.paste(gradient, (0, 0), mask.resize((w, h), Image.LANCZOS))
+        self._photo = ImageTk.PhotoImage(image)
+        self.delete('all')
+        self.create_image(0, 0, anchor='nw', image=self._photo)
+
+
 def apply_spiro_theme(root):
     """The SPIRO dark ttk theme; spiro_style.py refines it."""
     s = ttk.Style(root)
@@ -345,24 +548,21 @@ def apply_spiro_theme(root):
     root.option_add('*TCombobox*Listbox.selectForeground', FG)
     s.configure('TFrame', background=BG)
     s.configure('Panel.TFrame', background=PANEL)
-    s.configure('Card.TFrame', background=PANEL, borderwidth=1, relief='solid',
-                bordercolor=PANEL_BORDER, lightcolor=PANEL_BORDER, darkcolor=PANEL_BORDER)
     s.configure('Toolbar.TFrame', background=BG2)
     s.configure('TLabel', background=BG, foreground=FG, font=UI_FONT)
     s.configure('Panel.TLabel', background=PANEL, foreground=FG, font=UI_FONT)
     s.configure('Sidebar.TLabel', background=PANEL, foreground=FG, font=UI_FONT_SM)
-    s.configure('SidebarHeading.TLabel', background=PANEL, foreground='#dce3db',
+    s.configure('SidebarHeading.TLabel', background=PANEL, foreground='#ffffff',
                 font=UI_FONT_BOLD)
     s.configure('Active.TLabel', background=BG, foreground=SPIRO_G, font=UI_FONT_BOLD)
-    s.configure('TButton', background=BG3, foreground=FG, borderwidth=1, focusthickness=0, focuscolor=BG3, padding=(14, 8), font=UI_FONT, relief='flat', bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
+    # Button shapes and their hover and pressed fills are rounded images (spiro_style); this sets the text.
+    s.configure('TButton', foreground=FG, focusthickness=0, focuscolor=BG3, padding=(14, 8), font=UI_FONT)
+    s.map('TButton', foreground=[('disabled', DISABLED_FG), ('pressed', SPIRO_G), ('', FG)])
     outline = [('!disabled', 'active', SPIRO_G), ('!disabled', 'focus', SPIRO_G), ('', BORDER)]
-    s.map('TButton', background=[('', BG3)], bordercolor=outline,
-          lightcolor=outline, darkcolor=outline)
     s.configure('TLabelframe', background=BG, foreground=SPIRO_G, borderwidth=1, relief='solid', bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
     s.configure('TLabelframe.Label', background=BG, foreground=SPIRO_G, font=UI_FONT)
     s.configure('Grey.TLabelframe', background=BG, foreground=FG, borderwidth=1, relief='solid', bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
     s.configure('Grey.TLabelframe.Label', background=BG, foreground=FG, font=UI_FONT)
-    s.configure('Grey.Horizontal.TProgressbar', troughcolor=BG3, background=FG, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
     option_outline = outline[:-1] + [('', BG)]
     for kind in ('Checkbutton', 'Radiobutton'):
         style = f'T{kind}'
@@ -391,22 +591,19 @@ def apply_spiro_theme(root):
     for control in ('TEntry', 'TSpinbox'):
         s.map(control, background=[('', BG3)], fieldbackground=[('', BG3)],
               bordercolor=outline, lightcolor=outline, darkcolor=outline)
-    s.configure('TProgressbar', troughcolor=BG3, background=SPIRO_G, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
     s.configure('TScale', background=BG, troughcolor=BG3)
 
-    # Dark, low-contrast structural lines across the whole GUI
+    # Dark, low-contrast structural lines across the whole GUI (the pane divider: see spiro_style)
     s.configure('TSeparator', background=BORDER, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
-    s.configure('TPanedwindow', background=BORDER, borderwidth=0, relief='flat', sashrelief='flat')
-    s.configure('Sash', background=BORDER)
+    s.configure('TPanedwindow', background=BG, borderwidth=0, relief='flat')
 
     # Notebook/tab borders. In the clam theme these must be set explicitly,
     # otherwise bright system highlight lines can remain around tabs.
     s.configure('TNotebook', background=BG, borderwidth=0, tabmargins=[0, 0, 0, 0], bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
     root._notebook_font = tkfont.Font(root, family=FONT_NAME, size=HEADER_FONT_SIZE)
-    s.configure('TNotebook.Tab', background=BG2, foreground=FG, padding=[14, 7], font=root._notebook_font,
-                borderwidth=1, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER)
-    s.map('TNotebook.Tab', background=[('selected', BG)], foreground=[('selected', SPIRO_G)],
-          bordercolor=[('selected', BORDER)], lightcolor=[('selected', BORDER)], darkcolor=[('selected', BORDER)])
+    # Tab shapes are rounded images (spiro_style); this sets the text: SPIRO green on the current tab.
+    s.configure('TNotebook.Tab', foreground=FG, font=root._notebook_font)
+    s.map('TNotebook.Tab', foreground=[('selected', SPIRO_G)])
 
     s.configure('Treeview', background=BG2, foreground=FG, fieldbackground=BG2, rowheight=34,
                 borderwidth=1, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER, font=UI_FONT_SM)
@@ -417,8 +614,6 @@ def apply_spiro_theme(root):
     root.option_add('*borderWidth', 0)
     root.option_add('*highlightThickness', 0)
     root.option_add('*insertBackground', SPIRO_G)
-
-def _piltk(pil):  return piltk(pil)
 
 
 def _plate_interior(shape):
@@ -458,6 +653,8 @@ def _preview_zoom(event, canvas, zoom, scale, pad, crop, size):
     return updated, pan
 
 
+# Group outlines on plate previews: white, so the coloured masks stand out.
+ROI_OUTLINE = '#ffffff'
 ROI_PALETTE = ['#e74c3c','#3498db','#2ecc71','#f39c12',
                '#9b59b6','#1abc9c','#e67e22','#34495e',
                '#e91e63','#00bcd4']
@@ -465,11 +662,87 @@ SEED_TABLE_VIEW = 'Seed table'
 LIVE_CHART_SUFFIXES = ('.gif', '.mp4')
 
 
+def label_key(label):
+    """Names that differ only in case or spaces ('1.25uM ES7', '1.25uMES7', '1.25 um es7') are one name."""
+    return ''.join(str(label).split()).casefold()
+
+
+def respell(rois, field, text):
+    """Give every group in rois whose name (field 'name') or condition (field 'condition') is text but for
+    case or spacing exactly that spelling, so one corrected row corrects them all. Returns how many changed."""
+    changed = 0
+    for roi in rois:
+        old = roi.get(field, '')
+        if old and old != text and label_key(old) == label_key(text):
+            roi[field] = text
+            changed += 1
+    return changed
+
+
+def unique_labels(labels):
+    """Group names or conditions for a dropdown: one entry per name, so 'Col-0', 'col-0' and 'Col-0 ' are
+    offered once. The spelling used most wins, so a one-off typo gives way to the name used elsewhere."""
+    counts = {}
+    for label in labels:
+        label = ' '.join(str(label).split())
+        if label:
+            spellings = counts.setdefault(label_key(label), {})
+            spellings[label] = spellings.get(label, 0) + 1
+    return sorted((max(spellings, key=spellings.get) for spellings in counts.values()), key=str.casefold)
+
+
+def tidy_label(text, known=None):
+    """A typed name with stray spaces removed. Given known names, one that differs from a known name only in
+    case or spacing takes the known spelling (used where a name must match an existing one to merge)."""
+    text = ' '.join(text.split())
+    return next((k for k in unique_labels(known or ()) if label_key(k) == label_key(text)), text)
+
+
+def ask_label(parent, title, prompt, initial='', choices=(), *, snap=False):
+    """Ask for a name with a dropdown of the names already used; None when cancelled or left empty.
+    The typed spelling is kept unless snap, which turns it into the matching name from choices."""
+    choices = unique_labels(choices)
+    dialog = tk.Toplevel(parent)
+    dialog.title(title)
+    dialog.transient(parent)
+    dialog.resizable(False, False)
+    body = ttk.Frame(dialog, padding=14)
+    body.pack(fill='both', expand=True)
+    ttk.Label(body, text=prompt).pack(anchor='w')
+    value = tk.StringVar(value=initial)
+    box = ttk.Combobox(body, textvariable=value, values=choices, width=32)
+    box.pack(fill='x', pady=(6, 12))
+    result = []
+
+    def close(keep):
+        if keep:
+            result.append(tidy_label(value.get(), choices if snap else None))
+        dialog.destroy()
+
+    buttons = ttk.Frame(body)
+    buttons.pack(anchor='e')
+    ttk.Button(buttons, text='Cancel', command=lambda: close(False)).pack(side='right')
+    ttk.Button(buttons, text='OK', command=lambda: close(True)).pack(side='right', padx=(0, 6))
+    dialog.bind('<Return>', lambda _e: close(True))
+    dialog.bind('<Escape>', lambda _e: close(False))
+    dialog.protocol('WM_DELETE_WINDOW', lambda: close(False))
+    dialog.update_idletasks()
+    x = parent.winfo_rootx() + (parent.winfo_width() - dialog.winfo_width()) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() - dialog.winfo_height()) // 3
+    dialog.geometry(f'+{max(0, x)}+{max(0, y)}')
+    box.focus_set()
+    box.select_range(0, 'end')
+    dialog.grab_set()
+    parent.wait_window(dialog)
+    return result[0] if result and result[0] else None
+
+
 # ══════════════════════════════════════════════════════════════════════
 class SpiroBase(tk.Tk):
     """Window and shared state. The subclass builds the interface in _build_ui and sets the title and icon."""
 
     def __init__(self):
+        crisp_text()
         super().__init__()
         self.geometry('1440x900')
         self.configure(bg=BG)
@@ -487,8 +760,10 @@ class SpiroBase(tk.Tk):
         # Per-plate drift results  {plate_id: DriftResult}
         self.drift_results = {}
 
-        # Per-plate ROI lists  {plate_id: [{id,name,rect,color}]}
+        # Per-plate ROI lists  {plate_id: [{id,name,rect,color,condition}]}
         self.plate_rois    = {}
+        # Each group's condition (treatment) is kept apart from its name: charts get one panel per condition.
+        self.separate_conditions = tk.BooleanVar(value=False)
 
         # Per-plate seed data
         # {plate_id: [{id,cx,cy,genotype,group_num,color,...}]}
@@ -532,8 +807,7 @@ class SpiroBase(tk.Tk):
     def _progress_footer(self, tab, text):
         footer = ttk.Frame(tab, padding=(12, 4))
         footer.pack(side='bottom', fill='x')
-        bar = ttk.Progressbar(footer, mode='determinate', length=192,
-                              style='Grey.Horizontal.TProgressbar')
+        bar = GradientBar(footer, length=192)
         bar.pack(side='right')
         ttk.Label(footer, textvariable=text, font=UI_FONT_SM, foreground=GREEN).pack(
             side='right', padx=(12, 8))
@@ -592,7 +866,7 @@ class SpiroBase(tk.Tk):
         self._scale_off = (offset_x, offset_y)
 
         # Draw handles on PIL image
-        pil = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
+        pil = rounded_image(Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)), c)
         # Pad to canvas size if image smaller
         if pil.width < cw or pil.height < ch:
             bg = Image.new('RGB', (cw, ch), BG)
@@ -617,7 +891,7 @@ class SpiroBase(tk.Tk):
             if self.px_per_cm > 0 and abs(px - self.px_per_cm) < 0.1:
                 draw.text(((x1c+x2c)//2-30, max(0,min(y1c,y2c)-24)),
                           f'1 cm = {px:.1f} px', fill=YELLOW)
-        self._scale_img_tk = _piltk(pil)
+        self._scale_img_tk = piltk(pil)
         c.delete('all')
         c.create_image(0, 0, anchor='nw', image=self._scale_img_tk)
 
@@ -1123,6 +1397,7 @@ class SpiroBase(tk.Tk):
                 'name': str(r.get('name', '')),
                 'rect': tuple(r.get('rect', (0, 0, 0, 0))),
                 'color': r.get('color', SPIRO_G),
+                'condition': str(r.get('condition', '')),
             })
             if 'corners' in r:
                 copied[-1]['corners'] = [list(point) for point in r['corners']]
@@ -1174,10 +1449,8 @@ class SpiroBase(tk.Tk):
 
         for roi in rois:
             seeds=detect_seeds_in_roi(img,roi['rect'],day0.mode)
-            if 'corners' in roi:
-                boundary = np.float32(roi['corners'])
-                seeds = [s for s in seeds
-                         if cv2.pointPolygonTest(boundary, (s['cx'], s['cy']), False) >= 0]
+            # Inside the outline, and not deeper inside an overlapping group (which then takes the seed).
+            seeds = [s for s in seeds if self._roi_for(rois, (s['cx'], s['cy'])) is roi]
 
             for s in seeds:
                 s['genotype']=roi['name']
@@ -1315,7 +1588,7 @@ class SpiroBase(tk.Tk):
             g = germ_all.get(seed['id'])
             if g is not None and g.germinated and g.frame_reported is not None and idx >= g.frame_reported:
                 return GREEN, 2
-            return seed.get('color') or '#6fbe44', 1
+            return seed.get('color') or SPIRO_G, 1
 
         overlay = Image.new('RGBA', pil.size, (0, 0, 0, 0))
         odraw = ImageDraw.Draw(overlay, 'RGBA')
@@ -1332,7 +1605,7 @@ class SpiroBase(tk.Tk):
         if overlay.getbbox():
             pil = Image.alpha_composite(pil.convert('RGBA'), overlay).convert('RGB')
 
-        t=piltk(pil)
+        t = rounded_piltk(pil, canvas)
         canvas.create_image(x_pad, y_pad, anchor='nw', image=t)
         canvas._t=t
 
@@ -1345,8 +1618,7 @@ class SpiroBase(tk.Tk):
             x1, y1 = min(x_pad + width, x1), min(y_pad + height, y1)
             if x1 <= x0 or y1 <= y0:
                 continue
-            col=roi.get('color','#000000')
-            canvas.create_rectangle(x0,y0,x1,y1,outline=col,width=1)
+            canvas.create_rectangle(x0, y0, x1, y1, outline=ROI_OUTLINE, width=1)
 
         # Draw seed circles and keep germination visible beyond the measured range.
         r=max(4,10*sf)
@@ -1689,11 +1961,13 @@ class SpiroBase(tk.Tk):
         canvas = FigureCanvasAgg(figure)
         canvas.draw()
         image = Image.fromarray(np.asarray(canvas.buffer_rgba()).copy())
-        ax = figure.axes[0]
-        x, y, w, h = ax.bbox.bounds
         iw, ih = image.size
-        bounds = (x / iw, (ih - y - h) / ih, (x + w) / iw, (ih - y) / ih)
-        return image, bounds, ax.get_xlim()
+        panels = []     # where each panel's plot area lies in the image, and its time range
+        for ax in figure.axes:
+            if ax.get_visible():
+                x, y, w, h = ax.bbox.bounds
+                panels.append(((x / iw, (ih - y - h) / ih, (x + w) / iw, (ih - y) / ih), ax.get_xlim()))
+        return image, panels
 
     @staticmethod
     def _draw_chart_canvas(canvas, chart, empty_text):
@@ -1703,13 +1977,14 @@ class SpiroBase(tk.Tk):
         if chart is None:
             canvas.create_text(cw / 2, ch / 2, text=empty_text, fill=FG, font=UI_FONT)
             return
-        image, (x0, y0, x1, y1), limits = chart
+        image, panels = chart
         factor = min(cw / image.width, ch / image.height)
         w, h = max(1, round(image.width * factor)), max(1, round(image.height * factor))
         x, y = (cw - w) // 2, (ch - h) // 2
-        canvas._chart_photo = piltk(image.resize((w, h), Image.LANCZOS))
+        canvas._chart_photo = rounded_piltk(image.resize((w, h), Image.LANCZOS), canvas)
         canvas.create_image(x, y, anchor='nw', image=canvas._chart_photo)
-        canvas._chart_fit = (x + x0 * w, y + y0 * h, x + x1 * w, y + y1 * h, limits)
+        canvas._chart_fit = [(x + x0 * w, y + y0 * h, x + x1 * w, y + y1 * h, limits)
+                             for (x0, y0, x1, y1), limits in panels]
 
     def _germ_view_changed(self):
         preview = self._germ_view.get() == 'Plate preview'
@@ -1739,7 +2014,8 @@ class SpiroBase(tk.Tk):
             return
         pid = self._seed_plate_var.get() if view == 'Plate chart' else None
         if pid not in self._germ_chart_cache:
-            figure = germination_figure(self.plate_seeds, self.plate_germ, self.plate_meas, pid)
+            figure = self._germination_chart(self.plate_seeds, self.plate_rois, self.plate_germ, self.plate_meas,
+                                             self.separate_conditions.get(), plate_id=pid)
             self._germ_chart_cache[pid] = self._raster_chart(figure) if figure is not None else None
         self._draw_chart_canvas(self._germ_chart, self._germ_chart_cache[pid],
                                 'Run germination tracking to see curves')
@@ -1749,14 +2025,38 @@ class SpiroBase(tk.Tk):
         chart = self._germ_chart
         chart.delete('frame_cursor')
         frames = self._seed_frames()
-        fit = getattr(chart, '_chart_fit', None)
-        if not fit or not frames:
+        if not frames:
             return
-        x0, y0, x1, y1, (lo, hi) = fit
         time = frames[min(self._seed_idx, len(frames) - 1)].elapsed_h
-        if lo <= time <= hi:
-            x = x0 + (time - lo) / (hi - lo) * (x1 - x0)
-            chart.create_line(x, y0, x, y1, fill='#dedede', dash=(3, 4), tags='frame_cursor')
+        # One cursor in each panel of a chart split by condition.
+        for x0, y0, x1, y1, (lo, hi) in getattr(chart, '_chart_fit', None) or ():
+            if lo <= time <= hi:
+                x = x0 + (time - lo) / (hi - lo) * (x1 - x0)
+                chart.create_line(x, y0, x, y1, fill='#dedede', dash=(3, 4), tags='frame_cursor')
+
+    @staticmethod
+    def _with_conditions(seeds_by_plate, rois_by_plate):
+        """The seeds, each with its group's condition as 'condition'."""
+        conditions = {pid: {r['id']: str(r.get('condition') or '') for r in rois}
+                      for pid, rois in rois_by_plate.items()}
+        return {pid: [dict(seed, condition=conditions.get(pid, {}).get(seed.get('roi_id'), '')) for seed in seeds]
+                for pid, seeds in seeds_by_plate.items()}
+
+    @classmethod
+    def _germination_chart(cls, seeds_by_plate, rois_by_plate, germination, measurements, conditions, *,
+                           plate_id=None, group=None):
+        """The germination chart; with conditions, one panel per condition and the group colours alike in each."""
+        if not conditions:
+            return germination_figure(seeds_by_plate, germination, measurements, plate_id, group)
+        if not germination_events(seeds_by_plate, germination, measurements, plate_id):
+            return None
+        seeds_by_plate = cls._with_conditions(seeds_by_plate, rois_by_plate)
+        colors = group_colors(seed.get('genotype') or 'Unassigned'
+                              for seeds in seeds_by_plate.values() for seed in seeds)
+        shown = sorted({seed['condition'] for pid, seeds in seeds_by_plate.items() if plate_id in (None, pid)
+                        for seed in seeds if group in (None, seed.get('genotype') or 'Unassigned')})
+        return condition_panels(shown, lambda condition: germination_figure(
+            seeds_in_condition(seeds_by_plate, condition), germination, measurements, plate_id, group, colors))
 
 
     def _germ_tree_sel(self, event):
@@ -1834,6 +2134,15 @@ class SpiroBase(tk.Tk):
         import pandas as pd
         tick = tick or (lambda: None)
         seeds_by_plate = {pid: session['plate_seeds'][pid] for pid in germination}
+        # With conditions kept apart from the group names, the files gain a condition column and the groups
+        # are compared within each condition.
+        conditions = session.get('separate_conditions') is True
+        rois = session.get('plate_rois', {})
+        if conditions:
+            seeds_by_plate = self._with_conditions(seeds_by_plate, rois)
+
+        def condition(seed):
+            return {'condition': seed['condition']} if conditions else {}
 
         # 1. Germination of each seed
         rows=[]
@@ -1846,20 +2155,29 @@ class SpiroBase(tk.Tk):
                     'seed_id':      s['id'],
                     'group_num':    s.get('group_num',''),
                     'group_name':   s.get('genotype',''),
+                    **condition(s),
                     'label':        s.get('label',''),
                     't_earliest_h': g.t_earliest_h  if g else None,
                     't_confirmed_h':g.t_confirmed_h if g else None,
                     'germinated':   g.germinated    if g else None,
                     'frame_earliest': g.frame_earliest if g else None,
                     'frame_confirmed':g.frame_confirmed if g else None,
+                    'excluded':     bool(s.get('excluded')),     # left out of the curves and T50
                 })
         pd.DataFrame(rows).to_csv(out/GERMINATION_PER_SEED,index=False)
         tick()
 
         # 2. T50 of each group and its comparison between groups
-        events = germination_events(seeds_by_plate, germination, measurements)
-        if events:
-            pd.DataFrame(germination_t50_table(events)).to_csv(out/'germination_T50_per_group.csv', index=False)
+        tables = []
+        for part in (sorted({s['condition'] for seeds in seeds_by_plate.values() for s in seeds})
+                     if conditions else [None]):
+            subset = seeds_by_plate if part is None else seeds_in_condition(seeds_by_plate, part)
+            events = germination_events(subset, germination, measurements)
+            if events:
+                tables.extend(({'condition': part} if conditions else {}) | row
+                              for row in germination_t50_table(events))
+        if tables:
+            pd.DataFrame(tables).to_csv(out/'germination_T50_per_group.csv', index=False)
         tick()
 
         # 3. Measurements CSV
@@ -1874,6 +2192,7 @@ class SpiroBase(tk.Tk):
                         'seed_id':    s['id'],
                         'group_num':  s.get('group_num',''),
                         'group_name': s.get('genotype',''),
+                        **condition(s),
                         'label':      s.get('label',''),
                         'frame_idx':  m.frame_idx,
                         'elapsed_h':  m.elapsed_h,
@@ -1897,7 +2216,7 @@ class SpiroBase(tk.Tk):
 
         # 4. Charts across every plate: all groups together, then each group.
         for group in (None, *self._germination_groups(session, germination)):
-            figure = germination_figure(seeds_by_plate, germination, measurements, group=group)
+            figure = self._germination_chart(seeds_by_plate, rois, germination, measurements, conditions, group=group)
             if figure is not None:
                 name = 'all groups' if group is None else f'group {file_name(group)}'
                 figure.savefig(out / f'Germination for {name}.png')
@@ -1953,6 +2272,14 @@ class SpiroBase(tk.Tk):
         bottom = np.clip(bottom + dy, top + 3, ah) if 's' in handle else bottom
         return (left, top, right - left, bottom - top)
 
+    def _known_group_names(self):
+        """Group names already in use, offered when naming a new group; the subclass knows the plates."""
+        return []
+
+    def _respell_everywhere(self, field, text):
+        """Spell a group name or condition as text on every plate (see respell); the subclass knows the plates."""
+        return 0
+
     def _dropped_rois(self, rois, roi, start, point, rect, scale, title):
         """Apply a finished ROI drag to a copy of rois; None when nothing changed."""
         if max(abs(point[0]-start[0]), abs(point[1]-start[1])) * scale < 3 or min(rect[2:]) < 3:
@@ -1961,10 +2288,12 @@ class SpiroBase(tk.Tk):
         rect = tuple(round(v) for v in rect)
         if roi is None:
             rid = max((r['id'] for r in rois), default=0) + 1
-            name = simpledialog.askstring(title, 'Group name', initialvalue=f'Group {rid}', parent=self)
-            if not name or not name.strip():
+            name = ask_label(self, title, 'Group name', f'Group {rid}', self._known_group_names())
+            if not name:
                 return None
-            rois.append(dict(id=rid, name=name.strip(), rect=rect, color=ROI_PALETTE[(rid-1) % len(ROI_PALETTE)]))
+            respell(rois, 'name', name)
+            self._respell_everywhere('name', name)
+            rois.append(dict(id=rid, name=name, rect=rect, color=ROI_PALETTE[(rid-1) % len(ROI_PALETTE)]))
         else:
             updated = next(r for r in rois if r['id'] == roi['id'])
             updated['rect'] = rect
@@ -1986,6 +2315,19 @@ class SpiroBase(tk.Tk):
             return False
         corners = roi.get('corners')
         return corners is None or cv2.pointPolygonTest(np.float32(corners), point, False) >= 0
+
+    @classmethod
+    def _roi_for(cls, rois, point, preferred=None):
+        """The group a point belongs to: of the groups containing it, the one it lies deepest inside.
+        Where two group outlines overlap, a seedling at the edge of one is the first or last of the other's row."""
+        def depth(roi):
+            corners = roi.get('corners')
+            if corners is not None:
+                return cv2.pointPolygonTest(np.float32(corners), point, True)
+            x, y, w, h = roi['rect']
+            return min(point[0] - x, x + w - point[0], point[1] - y, y + h - point[1])
+        hits = [r for r in rois if cls._roi_contains(r, point)]
+        return max(hits, key=lambda r: (depth(r), r['id'] == preferred), default=None)
 
 
     @staticmethod
@@ -2034,6 +2376,7 @@ class SpiroBase(tk.Tk):
                         'name': r['name'],
                         'rect': list(r['rect']),
                         'color': r['color'],
+                        'condition': r.get('condition', ''),
                         **({'corners': r['corners']} if 'corners' in r else {}),
                     }
                     for r in rois
@@ -2053,6 +2396,7 @@ class SpiroBase(tk.Tk):
                         'roi_id': s.get('roi_id', 0),
                         'diameter_px': s.get('diameter_px', 22.0),
                         'area_px': s.get('area_px', 380.0),
+                        'excluded': bool(s.get('excluded')),
                     }
                     for s in seeds
                 ]
@@ -2072,6 +2416,7 @@ class SpiroBase(tk.Tk):
                 'frame_ranges': self._track_ranges.copy(),
             },
             'germination_results': self._collect_germination_results(),
+            'separate_conditions': self.separate_conditions.get(),
             'saved_at': datetime.now().isoformat(),
         }
 
@@ -2154,8 +2499,22 @@ class SpiroBase(tk.Tk):
         except Exception as e:
             print(f'[Session autosave] {e}')
 
+    def _unsaved_assays(self):
+        """Assays whose charts and tables changed since they were last saved; the subclass knows them."""
+        return {}
+
     def _on_window_close(self):
         """Save latest session and timestamped snapshot before closing the GUI."""
+        unsaved = self._unsaved_assays()
+        if unsaved and not self._closing:
+            answer = messagebox.askyesnocancel(
+                'Unsaved results', f'{", ".join(unsaved)} changed since the last save.\n\n'
+                'Save results before closing?', parent=self)
+            if answer is None:
+                return
+            if answer:
+                for save in unsaved.values():
+                    save()
         if self._assay_inputs_locked() or self._assay_save_jobs:
             if not self._closing:
                 self._closing = True
@@ -2300,6 +2659,7 @@ class SpiroBase(tk.Tk):
                         'name': r['name'],
                         'rect': tuple(r['rect']),
                         'color': r['color'],
+                        'condition': str(r.get('condition') or ''),
                         **({'corners': r['corners']} if 'corners' in r else {}),
                     }
                     for r in rois
@@ -2321,11 +2681,13 @@ class SpiroBase(tk.Tk):
                         'roi_id': s.get('roi_id', 0),
                         'diameter_px': s.get('diameter_px', 22.0),
                         'area_px': s.get('area_px', 380.0),
+                        'excluded': s.get('excluded') is True,
                     }
                     for s in seeds
                 ])
 
             def finish_load():
+                self.separate_conditions.set(session.get('separate_conditions') is True)
                 self._on_exp_loaded()
                 self._restore_drift_session(session)
                 self._restore_growth_session(session.get('growth_change'), exp.plates)
@@ -2394,8 +2756,11 @@ class SpiroBase(tk.Tk):
         for i in self._germ_tree.get_children(): self._germ_tree.delete(i)
         pid = self._seed_plate_var.get()
         if not pid: return
+        self._germ_tree.configure(displaycolumns=[c for c in self._germ_tree['columns']
+                                                  if c != 'Condition' or self.separate_conditions.get()])
         seeds = self.plate_seeds.get(pid, [])
         germ  = self.plate_germ.get(pid, {})
+        conditions = {r['id']: r.get('condition') or '—' for r in self.plate_rois.get(pid, [])}
         for seed in seeds:
             g = germ.get(seed['id'])
             frame = g.frame_reported if g else None
@@ -2405,5 +2770,42 @@ class SpiroBase(tk.Tk):
             time_txt = f"{elapsed_h:.1f}" if elapsed_h is not None else '—'
             iid= f'{pid}_{seed["id"]}'
             self._germ_tree.insert('','end',iid=iid,
-                values=(seed.get('genotype') or 'Unassigned',
-                        seed.get('group_num', seed['id']), status, frame_txt, time_txt))
+                values=('☐' if seed.get('excluded') else '☑', seed.get('genotype') or 'Unassigned',
+                        conditions.get(seed.get('roi_id'), '—'),
+                        seed.get('group_num', seed['id']), status, frame_txt, time_txt),
+                tags=('excluded',) if seed.get('excluded') else ())
+
+    def _germ_tree_click(self, event):
+        """Include toggles a seed in or out of the germination analysis: its curves, T50 and saved summaries."""
+        tree = self._germ_tree
+        if (tree.identify_region(event.x, event.y) != 'cell'
+                or tree.column(tree.identify_column(event.x), 'id') != 'Include'):
+            return None
+        iid = tree.identify_row(event.y)
+        if iid:
+            tree.focus(iid)
+            tree.selection_set(iid)
+            self._germ_set_excluded(iid)
+        return 'break'
+
+    def _germ_tree_toggle(self, _event=None):
+        selected = self._germ_tree.selection()
+        if selected:
+            self._germ_set_excluded(selected[0])
+        return 'break'
+
+    def _germ_set_excluded(self, iid):
+        if self.inputs_locked():
+            return
+        pid, sid = iid.rsplit('_', 1)
+        seed = next((s for s in self.plate_seeds.get(pid, []) if str(s['id']) == sid), None)
+        if seed is None:
+            return
+        seed['excluded'] = not seed.get('excluded')
+        self._clear_germ_charts()
+        live = getattr(self, '_live', None)
+        if live is not None:
+            live.invalidate()
+        self._refresh_germ_table()
+        self._germ_tree.selection_set(iid)
+        self._autosave_session()

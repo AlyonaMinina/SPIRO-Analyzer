@@ -27,6 +27,11 @@ COLORS = ('#f0a9a1', '#8cc5f0', '#a4cb95', '#e2b482', '#ccb0e9',
 PRINT_COLORS = ('#ee6960', '#55a7e1', '#79c754', '#efa343', '#b48adb',
                 '#27bba3', '#ed7da8', '#cdc669', '#8f8f8f', '#71bad2')
 _DEEPER = dict(zip(COLORS, PRINT_COLORS))
+# Dark charts sit on a card, like the controls card of the SPIRO imager.
+CHART_BG = '#2a2a2a'
+CHART_AXES = '#303030'
+CHART_LEGEND = '#3a3a3a'
+CHART_EDGE = '#555555'
 GROWTH_METRICS = {
     'root_length_cm': 'Primary root length (cm)',
     'lateral_root_length_cm': 'Lateral root length (cm)',
@@ -35,7 +40,10 @@ GROWTH_METRICS = {
     'shoot_area_um2': 'Shoot area (µm²)',
 }
 LATERAL_ROOT_COUNT = 'lateral_root_count'
+NO_CONDITION = 'No condition'
 _WHITE_EXPORT = ContextVar('white_chart_export', default=False)
+# The panel a chart draws into while condition_panels() builds a figure of several.
+_PANEL = ContextVar('chart_panel', default=None)
 
 
 def group_colors(names):
@@ -112,18 +120,28 @@ class _PrintFigure(Figure):
         return super().savefig(*args, **kwargs)
 
 
+def _new_figure(size):
+    white = _WHITE_EXPORT.get()
+    return (_PrintFigure if white else Figure)(figsize=size, dpi=110, facecolor='white' if white else CHART_BG,
+                                               constrained_layout=True)
+
+
 def _figure(title, ylabel, xlabel):
     white = _WHITE_EXPORT.get()
     foreground = _chart_foreground()
-    fig = (_PrintFigure if white else Figure)(figsize=(10.5, 6), dpi=110, facecolor='white' if white else '#111111', constrained_layout=True)
-    ax = fig.subplots()
-    ax.set_facecolor('white' if white else '#171717')
+    ax = _PANEL.get()
+    if ax is None:
+        fig = _new_figure((10.5, 6))
+        ax = fig.subplots()
+    else:
+        fig = ax.figure
+    ax.set_facecolor('white' if white else CHART_AXES)
     ax.set(title=title, xlabel=xlabel, ylabel=ylabel)
     ax.tick_params(colors=foreground)
     for label in (ax.title, ax.xaxis.label, ax.yaxis.label):
         label.set_color(foreground)
     for spine in ax.spines.values():
-        spine.set_color('#b6b6b6' if white else '#464646')
+        spine.set_color('#b6b6b6' if white else CHART_EDGE)
     ax.set_axisbelow(True)
     ax.grid(color=foreground, alpha=0.15)
     return fig, ax
@@ -133,11 +151,80 @@ def _legend(ax, **options):
     handles, labels = ax.get_legend_handles_labels()
     if handles:
         white = _WHITE_EXPORT.get()
-        legend = ax.legend(handles, labels, facecolor='white' if white else '#222222',
+        legend = ax.legend(handles, labels, facecolor='white' if white else CHART_LEGEND,
                            labelcolor=_chart_foreground(), framealpha=0.95,
-                           edgecolor='#b6b6b6' if white else '#464646', fontsize=9, **options)
+                           edgecolor='#b6b6b6' if white else CHART_EDGE, fontsize=9, **options)
         legend.get_title().set_color(_chart_foreground())
         return legend
+
+
+def condition_name(condition):
+    return condition or NO_CONDITION
+
+
+def condition_panels(conditions, draw, *, share_x=True):
+    """One figure with a panel per condition, sharing the value axis so the conditions compare at a glance.
+
+    draw(condition) draws that condition's chart as it would on its own; the chart titles become the figure
+    title, each panel is titled with its condition and the panels' legends merge into one below them.
+    """
+    conditions = list(conditions)
+    columns = min(2, len(conditions))
+    rows = -(-len(conditions) // columns)
+    fig = _new_figure((10.5 if columns == 1 else 15, 6 if rows == 1 else 1.6 + 4.4 * rows))
+    axes = list(fig.subplots(rows, columns, squeeze=False, sharex=share_x, sharey=True).ravel())
+    for spare in axes[len(conditions):]:
+        spare.set_visible(False)
+    axes = axes[:len(conditions)]
+    foreground = _chart_foreground()
+    titles, limits = [], []
+    for condition, ax in zip(conditions, axes):
+        # Shared limits that an earlier panel fixed would otherwise clip this one.
+        ax.set_autoscale_on(True)
+        token = _PANEL.set(ax)
+        try:
+            drawn = draw(condition)
+        finally:
+            _PANEL.reset(token)
+        if drawn is None:
+            _figure('', '', '')
+            ax.text(.5, .5, 'No usable data', transform=ax.transAxes, ha='center', color=foreground)
+        titles.append(ax.get_title())
+        # A panel fixes its limits from the data drawn so far; the union below covers every panel.
+        limits.append((ax.get_xlim(), ax.get_ylim()))
+        ax.set_title(condition_name(condition), color=foreground, fontweight='bold')
+    if any(drawn_axis.has_data() for drawn_axis in axes):
+        lows, highs = zip(*(y for _, y in limits))
+        axes[0].set_ylim(min(lows), max(highs))
+        if share_x:
+            lows, highs = zip(*(x for x, _ in limits))
+            axes[0].set_xlim(min(lows), max(highs))
+    fig.suptitle(next((title for title in titles if title), ''), color=foreground)
+    handles, legend_title = {}, None
+    for index, ax in enumerate(axes):
+        legend = ax.get_legend()
+        if legend is not None:
+            legend_title = legend_title or legend.get_title().get_text()
+            legend.remove()
+        for handle, label in zip(*ax.get_legend_handles_labels()):
+            handles.setdefault(label, handle)
+        if index < len(axes) - columns and share_x:
+            ax.set_xlabel('')
+        elif share_x:
+            # The lowest panel of its column, also above an empty place, keeps its time axis.
+            ax.xaxis.set_tick_params(labelbottom=True)
+        if index % columns:
+            ax.set_ylabel('')
+    # The panels drew the chart at its single size; set the size for all of them again.
+    fig.set_size_inches(10.5 if columns == 1 else 15, 6 if rows == 1 else 1.6 + 4.4 * rows)
+    if handles:
+        white = _WHITE_EXPORT.get()
+        legend = fig.legend(handles.values(), handles.keys(), loc='outside lower center', title=legend_title or None,
+                            ncol=min(6, len(handles)), facecolor='white' if white else CHART_LEGEND,
+                            labelcolor=foreground, framealpha=0.95, edgecolor='#b6b6b6' if white else CHART_EDGE,
+                            fontsize=9)
+        legend.get_title().set_color(foreground)
+    return fig
 
 
 def germination_events(seeds_by_plate, germination, measurements, plate_id=None):
@@ -175,6 +262,8 @@ def _germination_events(seeds_by_plate, germination, measurements, plate_id):
         if plate_id is not None and pid != plate_id:
             continue
         for seed in seeds:
+            if seed.get('excluded'):        # left out of the analysis in the seed table
+                continue
             sid = seed['id']
             result = germination.get(pid, {}).get(sid)
             series = measurements.get(pid, {}).get(sid, [])
@@ -283,10 +372,17 @@ def _hours(value, missing='no germination'):
     return round(float(value), 2) if np.isfinite(value) else missing
 
 
-def germination_figure(seeds_by_plate, germination, measurements, plate_id=None, group=None):
+def seeds_in_condition(seeds_by_plate, condition):
+    """seeds_by_plate limited to the seeds whose group has this condition (seeds carry it as 'condition')."""
+    return {pid: [seed for seed in seeds if seed.get('condition', '') == condition]
+            for pid, seeds in seeds_by_plate.items()}
+
+
+def germination_figure(seeds_by_plate, germination, measurements, plate_id=None, group=None, colors=None):
     """Plot observed germination probability with censoring at each seed's last usable frame.
 
-    plate_id limits it to one plate, group to one group (on every plate).
+    plate_id limits it to one plate, group to one group (on every plate). colors (group -> colour) keeps
+    the colours of panels drawn from parts of the seeds alike.
     """
     curves = germination_curves(seeds_by_plate, germination, measurements, plate_id)
     if group is not None:
@@ -299,8 +395,8 @@ def germination_figure(seeds_by_plate, germination, measurements, plate_id=None,
     else:
         title = f'Germination on {plate_id}' if plate_id else 'Germination for all groups'
     fig, ax = _figure(title, 'Germinated (%)', 'Elapsed time (h)')
-    palette = group_colors(seed.get('genotype') or 'Unassigned'
-                           for seeds in seeds_by_plate.values() for seed in seeds)
+    palette = colors or group_colors(seed.get('genotype') or 'Unassigned'
+                                     for seeds in seeds_by_plate.values() for seed in seeds)
     first = min(x[0] for x, _, _ in curves.values())
     last = max(x[-1] for x, _, _ in curves.values())
     for group, (x, y, seeds_at) in curves.items():

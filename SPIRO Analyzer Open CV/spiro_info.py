@@ -28,6 +28,20 @@ GROWTH_SAVED = (
     'and the optional masks.',
 )
 
+CONDITIONS = (
+    'Conditions',
+    'When groups on different plates share names but differ in treatment, for example the same four genotypes '
+    'on one plate per treatment, tick Indicate condition separately from the group name under Select groups. '
+    'The setting holds for all three assays and adds a Condition column beside the group names. Click a '
+    'group’s Condition to type one or pick one used before in this session, then press Enter. Groups on the '
+    'plate without a condition take it too, and new groups take the plate’s condition. Charts of all groups then show a '
+    'panel per condition on a shared scale, with each group in the same colour in every panel, and groups are '
+    'compared within each condition. The saved CSV files gain a condition column. Combined analysis names such '
+    'groups "group · condition", so conditions stay apart unless you rename them. Renaming a group (double-click its '
+    'name) or changing its condition keeps the tracking results, also after tracking: the tables, charts and '
+    'statistics are drawn again with the new labels, and a plate’s names apply to all three assays.',
+)
+
 GROWTH_BARS = (
     'Growth curves and bar charts',
     'Plate chart shows individual seedlings. For length, area and colour, All groups shows group means '
@@ -54,7 +68,8 @@ INFO_TOPICS = {
          'Each topic in this tab ends with troubleshooting for its step. In general: check calibration and '
          'drift correction first, as every later measurement depends on them. Try segmentation settings on a '
          'few frames with the preview before running a whole plate, and keep the defaults unless the preview '
-         'shows a problem. Review flagged measurements before using the charts. Sessions and saved results '
+         'shows a problem. Check the seedlings in the preview and leave out any that are measured wrongly '
+         'before using the charts. Sessions and saved results '
          'store the settings used, so a run can be repeated or reloaded.'),
     ),
     'Image preparation': (
@@ -89,6 +104,7 @@ INFO_TOPICS = {
          'group in reading order, rows top to bottom and each row left to right; the numbers follow when seeds '
          'are added or removed. Use Segmentation settings to adjust sensitivity, '
          'exclude moisture halos and smooth seed outlines.'),
+        CONDITIONS,
         ('How germination is detected',
          'SPIRO compares each seed outline to its early baseline. It looks for a protrusion beyond the original '
          'seed contour that stays in the same direction while the perimeter exceeds the chosen threshold. '
@@ -97,7 +113,9 @@ INFO_TOPICS = {
         ('How to read the results',
          'The germination table reports the confirmed frame and elapsed hours. The curves show the estimated '
          'percentage germinated over time. Seeds without a detected event contribute through their last usable '
-         'frame. The seed measurements CSV includes contour area in cm² and perimeter in cm when calibrated.'),
+         'frame. The seed measurements CSV includes contour area in cm² and perimeter in cm when calibrated. '
+         'In the Seed table, clear Include to leave a seed out of the curves, T50 and statistics; the saved '
+         'per-seed file keeps it, marked excluded.'),
         ('Live chart',
          'Plays the plate beside the germination curve; the frame slider moves both. Seeds are ringed in red '
          'until they germinate and in green from the germination frame on. Group, Image, X axis and Style choose '
@@ -146,13 +164,18 @@ INFO_TOPICS = {
     'Root system growth': (
         ('Track roots',
          'Select a plate and frame range and set the test groups. Tracking can use seed positions from the '
-         'germination assay or find seedling anchors in the selected groups. Preview segmentation on the current '
+         'germination assay or find seedling anchors in the selected groups: each seed, or for seedlings '
+         'past germination each stem where it leaves the leaves, also when the leaves of neighbours touch. '
+         'Pen marks on the plate are not taken for seedlings. Preview segmentation on the current '
          'frame to compare settings such as Local median and Rolling ball before running tracking. The '
          'Segmentation settings show the few settings most images need; the others are in the collapsed '
          'Advanced settings section, which is marked (changed) when any of them differs from its default.'),
         ('How roots are quantified',
-         'SPIRO traces the main root from the root/shoot border: in daylight images, where the green-yellow '
-         'hypocotyl turns into the white root; at night, where it was in the last daylight image. It uses '
+         'SPIRO traces the main root from the root/shoot border. In daylight images it follows the stem down '
+         'from the leaves and places the border where three cues agree best: the green-yellow hypocotyl turns '
+         'into the white root, the stem widens into the hairy collet, and it often bends. The cues are '
+         'weighted after borders marked by hand on 160 seedlings from three experiments (mean deviation about '
+         '0.4 mm). At night the border stays where it was in the last daylight image. SPIRO uses '
          'connections and previous frames to identify '
          'branches. Each traced centreline is smoothed along its length over about 0.2 mm before it is measured, '
          'so pixel steps and small jitter within the root width do not add length; the preview draws the '
@@ -177,7 +200,8 @@ INFO_TOPICS = {
          'growing, as after agravitropic growth, can carry laterals up to its tip. A long root growing down '
          'from the crown beside a primary that grew down is an adventitious root even where it shares the '
          'outline of the primary; a trace that '
-         'mostly runs along the shoot is a leaf edge and is not counted. Use lateral roots as landmarks for the primary root (Advanced settings, off by default) '
+         'mostly runs along the shoot is a leaf edge and is not counted, nor is one that leads up or sideways '
+         'from the crown rather than down (a leaf or petiole, also at night). Use lateral roots as landmarks for the primary root (Advanced settings, off by default) '
          'keeps the primary trace from running along an established lateral where the two touch. '
          'Thin straight lines that appear across part of one image (camera readout glitches) '
          'are removed before tracing. Lateral root count is the number of resolved lateral traces on each seedling. The All groups '
@@ -203,10 +227,13 @@ INFO_TOPICS = {
          'tracked laterals that are hidden at the crossing are reported separately. Group statistics use measured values.'),
         GROWTH_TIME,
         GROWTH_BARS,
+        CONDITIONS,
         ('Review and save results',
-         'Use Measurements to inspect flagged values, jump to the source frame, or exclude a row or individual '
-         'measurement. Tracking saves results for the plates processed so far. Use Save results after editing '
-         'the time reference or exclusions to update the CSVs and charts.'),
+         'Measurements lists the seedlings of the plate with their group, condition and number. Clear Include '
+         'to leave a seedling out of every measurement, chart and statistic of this tab, for example a plant '
+         'that touches the plate edge or another plant. It stays left out until you tick it again. Tracking '
+         'saves results for the plates processed so far. Use Save results after editing the time reference or '
+         'the seedling selection to update the CSVs and charts.'),
         ('Troubleshooting',
          'Try a change with Apply to current frame on a few typical frames (a day and a night frame, early '
          'and late) before tracking the whole plate. Reset to defaults restores the settings, and Load from '
@@ -222,8 +249,7 @@ INFO_TOPICS = {
          'root is cut short, raise Maximum root growth; if a crossing root is added to the tip, lower it.\n'
          'After a gap in imaging the root keeps its earlier length for a few frames: it moved farther than '
          'twice its usual tolerance, and the new trace replaces it after Keep lateral/adventitious roots seen '
-         'in frames. Growth over the whole gap is allowed, so no setting needs to change; exclude those few '
-         'frames in Measurements if needed.\n'
+         'in frames. Growth over the whole gap is allowed, so no setting needs to change.\n'
          'The upper root moves with the shoot and the trace restarts from the wrong place: raise Upper root '
          'moved by the shoot. New growth of wavy, curling or agravitropic tips is not followed: raise '
          'Growing tip zone, the part near the tip that may change course between frames.\n'
@@ -231,7 +257,10 @@ INFO_TOPICS = {
          'for the primary root.\n'
          'A leaf droops onto the upper root: check where the trace starts in those frames. A leaf that tints '
          'the root green can move the start below the true root/shoot border, so the primary is too short '
-         'from then on; exclude the primary length for those frames in Measurements.\n'
+         'from then on; if it stays wrong, leave that seedling out in Measurements.\n'
+         'A seedling marker sits on a scratch, label or the root instead of where the stem leaves the leaves: '
+         'the primary starts in the wrong place. Redraw the group so it leaves the object out, or leave that '
+         'seedling out in Measurements.\n'
          'Short false laterals appear and vanish: raise Keep lateral/adventitious roots seen in, or Laterals '
          'must grow in their first 24 h. Background near the primary tip is counted as laterals: raise No new '
          'laterals near the primary tip. Real laterals are removed (short or slow roots, mutants, laterals '
@@ -239,14 +268,13 @@ INFO_TOPICS = {
          'keeps laterals up to its tip without any change.\n'
          'A root from the crown is counted as adventitious in some frames and lateral in others: it can join '
          'the primary at the crown in one frame and lower down in another. Compare Total root length, which '
-         'includes both, or check both columns in Measurements.\n'
+         'includes both, or check both columns in the saved measurements.\n'
          'Night frames lack lengths while day frames are fine: turn on Fill night gaps between measured frames '
          'and compare the results with and without it.\n'
          'Total length should leave out a root category: change Include in total and use Recalculate total '
          'length; no new tracking is needed.\n'
-         'Single values are wrong: use Review flagged in Measurements, jump to the frame with Show frame, and '
-         'exclude the row or clear Include value for one measurement. Trim the frame range to leave out '
-         'frames after the roots reach the plate edge or each other.\n'
+         'One seedling is measured wrongly throughout: clear its Include in Measurements. Trim the frame range '
+         'to leave out frames after the roots reach the plate edge or each other.\n'
          'Curves start at different times: change the time reference. Save masks for debugging shows what was '
          'segmented in each frame.'),
         GROWTH_LIVE,
@@ -256,7 +284,7 @@ INFO_TOPICS = {
         ('Track the whole shoot',
          'Select a plate, frame range and test groups. Use the shoot outline in the preview to review '
          'segmentation. The shoot includes the hypocotyl and ends at the root/shoot border, where the '
-         'green-yellow hypocotyl turns into the white root. '
+         'green-yellow hypocotyl turns into the white root (see Root system growth). '
          'SPIRO counts the pixels in the shoot mask and converts them to projected area in µm². '
          'A change in leaf angle or overlap can change the visible area. Night area estimates can use recent '
          'daylight outlines as a guide.'),
@@ -285,17 +313,19 @@ INFO_TOPICS = {
          'ASAE 38, 259–269. https://doi.org/10.13031/2013.27838'),
         GROWTH_TIME,
         GROWTH_BARS,
+        CONDITIONS,
         ('Review and save results',
-         'Use Measurements to review tracking status, jump to a frame, or exclude a row. Results include '
-         'per-seedling data, group summaries and the available charts.'),
+         'Measurements lists the seedlings of the plate; clear Include to leave a seedling out of every '
+         'measurement, chart and statistic of this tab. Results include per-seedling data, group summaries and '
+         'the available charts.'),
         ('Troubleshooting',
          'Check a change with Apply to current frame on a day and a night frame before tracking the plate.\n'
          'Pale, yellowing or purple leaves are left out of the shoot: move Green tissue sensitivity towards '
          'Pale or yellowing. Agar, algae or reflections are counted as shoot: move it towards Clearly green.\n'
          'Shoot outlines are too small or too large overall: change Mask sensitivity.\n'
          'Small specks are added to the area: raise Remove specks smaller than.\n'
-         'Area jumps when leaves of neighbouring seedlings touch: check those frames in Measurements and '
-         'exclude them, or trim the frame range.\n'
+         'Area jumps when leaves of neighbouring seedlings touch: trim the frame range, or leave those '
+         'seedlings out in Measurements.\n'
          'Colour ratios differ between experiments: compare groups within an experiment, as lighting and '
          'camera settings change the values.\n'
          'Curves start at different times: change the time reference. Save masks for debugging shows what was '
@@ -333,6 +363,8 @@ INFO_TOPICS = {
          'measured from, or save it again with the matching reference in the root or shoot tab.\n'
          'The same treatment appears as separate groups: give the groups the same combined name with Rename…. '
          'Use Exclude for plates or groups that should not be compared.\n'
+         'Groups appear as "group · condition": the experiment was saved with conditions kept apart from group '
+         'names, so conditions are not pooled. Rename them to pool them.\n'
          'Curves end at different times: turn on Limit to the shortest time-lapse.\n'
          'p-values look too small when whole plates were treated: compare using Plate averages.\n'
          'Change the order and colours of groups in Chart order and colours. Load recipe… reopens a saved '

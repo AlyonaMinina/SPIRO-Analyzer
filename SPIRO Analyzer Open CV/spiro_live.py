@@ -19,9 +19,9 @@ from matplotlib.lines import Line2D
 from PIL import Image, ImageDraw, ImageFont
 
 from spiro_assays_v2 import SELECTED_FRAME, metric_name, night_spans, shade_nights
-from spiro_base import BG, FG, GREEN, UI_FONT, piltk, playback_delay
-from spiro_charts import (COLORS, LATERAL_ROOT_COUNT, _chart_foreground, _figure, file_name, germination_curves,
-                          group_colors, value_text)
+from spiro_base import BG, FG, GREEN, UI_FONT, playback_delay, rounded_piltk
+from spiro_charts import (CHART_BG, CHART_EDGE, CHART_LEGEND, COLORS, LATERAL_ROOT_COUNT, _chart_foreground, _figure,
+                          file_name, germination_curves, group_colors, value_text)
 from spiro_combine import ASSAY_FOLDERS, stamped_saves
 from spiro_data import DISPLAY_SCALE
 from spiro_drift import night_grayscale_bgr
@@ -34,7 +34,7 @@ CURSOR, DRAW = 'Cursor', 'Draw over time'
 GROUP_ONLY, WHOLE_PLATE = 'Group only', 'Whole plate'
 ANALYSED_RANGE, WHOLE_TIMELAPSE = 'Analysed range', 'Whole time-lapse'
 NOT_GERMINATED = '#e5534b'   # seed rings before germination; germinated seeds turn GREEN
-SURFACE = '#111111'          # the dark chart background, also used around the plate image
+SURFACE = CHART_BG           # the dark chart background, also used around the plate image
 HEIGHT = 672                 # pixel height of one rendered frame (chart and image)
 PAD, FOOTER = 14, 46         # margin around the plate image and the strip under it
 IMAGE_CACHE = 48
@@ -221,7 +221,7 @@ class _LivePlateBase:
             # Outside the plot, so the drawing curves never pass under it.
             foreground = _chart_foreground()
             legend = ax.legend(handles=handles, loc='upper left', bbox_to_anchor=(1.02, 1), borderaxespad=0,
-                               facecolor='#222222', labelcolor=foreground, edgecolor='#464646',
+                               facecolor=CHART_LEGEND, labelcolor=foreground, edgecolor=CHART_EDGE,
                                framealpha=0.95, fontsize=9)
             legend.get_title().set_color(foreground)
         if not lines:
@@ -786,7 +786,7 @@ class LivePanel(ttk.Frame):
         frame = frame.resize(size, Image.BILINEAR if quick else Image.LANCZOS)
         x, y = (cw - size[0]) // 2, (ch - size[1]) // 2
         canvas.delete('all')
-        canvas._live_photo = piltk(frame)
+        canvas._live_photo = rounded_piltk(frame, canvas)
         canvas.create_image(x, y, anchor='nw', image=canvas._live_photo)
         self._layout = x, y, factor, image_width, plate.chart_layers()[0].width
 
