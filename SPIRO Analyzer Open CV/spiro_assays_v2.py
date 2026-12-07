@@ -25,11 +25,12 @@ ROOT_TOTAL_COMPONENTS = {
     'lateral_root_length_cm': 'Lateral roots',
     'adventitious_root_length_cm': 'Adventitious roots',
 }
-# Mask colours: OKLCH lightness 0.76, chroma 0.13. All pairs stay distinguishable under protan and
-# deutan vision (OKLab ΔE ≥ 11.9), stay apart from the interface green, and keep 4:1 contrast on agar.
-ROOT_LAYERS = {'primary': ('Primary', '#59bbfb'), 'laterals': ('Lateral', '#dea645'),
-               'adventitious': ('Adventitious', '#f48cae')}
-SHOOT_LAYERS = {'shoot': ('Shoot outline', '#f48cae')}
+# Mask colours: pale pastels (OKLCH lightness 0.84, chroma 0.065) that sit quietly on the dark plate
+# image. The hues stay blue, amber and pink, so the root types remain distinct (OKLab ΔE ≥ 8). Laterals
+# are a deeper amber, so they stand apart from the pale primary and from the white roots themselves.
+ROOT_LAYERS = {'primary': ('Primary', '#a5d1f1'), 'laterals': ('Lateral', '#c8862b'),
+               'adventitious': ('Adventitious', '#efb9c9')}
+SHOOT_LAYERS = {'shoot': ('Shoot outline', '#efb9c9')}
 GERMINATION = 'Since germination'
 SELECTED_FRAME = 'Since selected frame'
 
@@ -91,21 +92,55 @@ def track_identities(records):
     return identities
 
 
+NIGHT_SHADE = dict(color='#8c8c8c', alpha=.16, linewidth=0, zorder=0)
+
+
+def night_spans(samples):
+    """(start, end) hours of the nights, from (hour, 'day' or 'night') samples of one time axis.
+
+    An hour counts as night only when every sample there is a night frame, so plates whose nights do
+    not line up on this axis leave no shading. Each span reaches halfway to the neighbouring day frames.
+    """
+    modes = {}
+    for hour, mode in samples:
+        if hour is not None and np.isfinite(hour):
+            modes.setdefault(round(float(hour), 2), set()).add(mode)
+    hours = sorted(modes)
+    night = [modes[h] == {'night'} for h in hours]
+    spans, start = [], None
+    for i, hour in enumerate(hours):
+        if night[i] and start is None:
+            start = (hours[i - 1] + hour) / 2 if i else hour
+        if start is not None and (i + 1 == len(hours) or not night[i + 1]):
+            spans.append((start, (hour + hours[i + 1]) / 2 if i + 1 < len(hours) else hour))
+            start = None
+    return spans
+
+
+def shade_nights(ax, spans):
+    for start, end in spans:
+        ax.axvspan(start, end, **NIGHT_SHADE)
+
+
 def metric_name(label):
     """A metric label without its unit, for titles and file names: 'Total root length (cm)' -> 'Total root length'."""
     return re.sub(r' \((?:cm|mm|µm²|cm²|px)\)$', '', label)
 
 
 def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *,
-                metric=None, identities=None, estimates=None, group=None, colors=None):
+                metric=None, identities=None, estimates=None, group=None, colors=None, nights=(), fills=None):
     """Individual seedlings of one plate (plate) or of one group on every plate (group), else group means.
 
     identities from track_identities() adds seedling and frame hover labels to seedling charts. colors
     (group -> colour) fixes the group colours and keeps groups in the order given, as Combined analysis does.
+    nights (from night_spans) are shaded grey. Seedling charts draw crossing estimates (estimates) and
+    filled night values (fills, from assay_night_fills) dashed.
     """
     estimates = estimates or {}
+    fills = fills or {}
     if colors is None:
-        groups = sorted(set(groups) | {group for _, group, _ in tracks} | {group for _, group, _ in estimates})
+        groups = sorted(set(groups) | {group for _, group, _ in tracks}
+                        | {group for _, group, _ in (*estimates, *fills)})
     else:
         groups = [group for group in groups if group in colors]
     chosen = colors
@@ -123,7 +158,7 @@ def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *
             return grp
     elif group is not None:
         title = f'{name} for {group} · Individual seedlings'
-        colors = group_colors({pid for pid, grp, _ in (*tracks, *estimates) if grp == group})
+        colors = group_colors({pid for pid, grp, _ in (*tracks, *estimates, *fills) if grp == group})
 
         def shown(pid, grp):
             return grp == group
@@ -140,6 +175,7 @@ def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *
     if scope:
         title += f'\n{scope}'
     figure, ax = _figure(title, label, f'Hours {normalization.lower()}')
+    shade_nights(ax, nights)
     if seedlings:
         labeled = set()
         for (pid, grp, sid), (x, y, gap) in sorted(tracks.items()):
@@ -162,30 +198,41 @@ def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *
                         marker='.' if len(xs) == 1 else None, linewidth=1.5,
                         drawstyle='steps-post' if discrete else 'default')
                 labeled.add(key)
-        labeled_estimates = False
-        for key, (x, y, gap) in sorted(estimates.items()):
-            pid, grp, _ = key
-            if not shown(pid, grp):
-                continue
-            points = np.flatnonzero(np.isfinite(y))
-            breaks = np.flatnonzero((np.diff(points) > 1) | (np.diff(x[points]) > gap)) + 1
-            for indices in np.split(points, breaks):
-                if not indices.size:
+        # A filled night runs on to the next measured frame as well; a crossing estimate only
+        # continues from the last one.
+        for dashed, kind, both_ends in ((estimates, 'Estimated crossing', False), (fills, 'Filled night', True)):
+            labeled_kind = False
+            for key, (x, y, gap) in sorted(dashed.items()):
+                pid, grp, _ = key
+                if not shown(pid, grp):
                     continue
-                xs, ys = x[indices], y[indices]
-                plot_x, plot_y = xs, ys
-                if key in tracks:
-                    measured_x, measured_y, _ = tracks[key]
-                    previous = np.searchsorted(measured_x, xs[0]) - 1
-                    if previous >= 0 and np.isfinite(measured_y[previous]) and xs[0] - measured_x[previous] <= gap:
-                        plot_x, plot_y = np.r_[measured_x[previous], xs], np.r_[measured_y[previous], ys]
-                ax.plot(plot_x, plot_y, '--', color=colors[series(pid, grp)], linewidth=1.5, marker='o',
-                        markevery=range(len(plot_x) - len(xs), len(plot_x)), markersize=4, markerfacecolor='none',
-                        label='Estimated crossing' if not labeled_estimates else None)
-                add_hover(ax, xs, ys, (f'{grp if plate else f"{grp} · {pid}"} · {hour + 0:.1f} h\n'
-                                       f'Estimated crossing · {label}: {value_text(value)}'
-                                       for hour, value in zip(xs, ys)))
-                labeled_estimates = True
+                points = np.flatnonzero(np.isfinite(y))
+                breaks = np.flatnonzero((np.diff(points) > 1) | (np.diff(x[points]) > gap)) + 1
+                for indices in np.split(points, breaks):
+                    if not indices.size:
+                        continue
+                    xs, ys = x[indices], y[indices]
+                    plot_x, plot_y = xs, ys
+                    lead = 0
+                    if key in tracks:
+                        measured_x, measured_y, _ = tracks[key]
+                        reach = gap if not both_ends else np.inf
+                        previous = np.searchsorted(measured_x, xs[0]) - 1
+                        if (previous >= 0 and np.isfinite(measured_y[previous])
+                                and xs[0] - measured_x[previous] <= reach):
+                            plot_x, plot_y = np.r_[measured_x[previous], plot_x], np.r_[measured_y[previous], plot_y]
+                            lead = 1
+                        following = np.searchsorted(measured_x, xs[-1], side='right')
+                        if (both_ends and following < len(measured_x)
+                                and np.isfinite(measured_y[following])):
+                            plot_x, plot_y = np.r_[plot_x, measured_x[following]], np.r_[plot_y, measured_y[following]]
+                    ax.plot(plot_x, plot_y, '--', color=colors[series(pid, grp)], linewidth=1.5, marker='o',
+                            markevery=range(lead, lead + len(xs)), markersize=4, markerfacecolor='none',
+                            label=kind if not labeled_kind else None)
+                    add_hover(ax, xs, ys, (f'{grp if plate else f"{grp} · {pid}"} · {hour + 0:.1f} h\n'
+                                           f'{kind} · {label}: {value_text(value)}'
+                                           for hour, value in zip(xs, ys)))
+                    labeled_kind = True
     elif tracks:
         grid = _change_grid(tracks, discrete=discrete)
         for group in groups:
@@ -217,22 +264,39 @@ def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *
     return figure
 
 
-def assay_tracks(records, metric):
+def assay_tracks(records, metric, night_fills=False):
+    """Seedling series of one metric; night_fills adds filled night values (records carry them only
+    when filling is switched on), as group means and statistics use them."""
+    filled = f'night_filled_{metric}'
+    value = ((lambda r: r[metric] if r[metric] is not None else r.get(filled)) if night_fills
+             else (lambda r: r[metric]))
     return _seed_series((r for r in records if r['hours_from_reference'] is not None),
-                        lambda r: r[metric], lambda r: r['hours_from_reference'],
+                        value, lambda r: r['hours_from_reference'],
                         lambda r: (r['plate_id'], r['group'], r['seed_id']),
                         excluded=lambda r: _growth_measurement_excluded(r, metric)
                         or (metric in ROOT_METRICS and r.get('root_overlap') is True and r[metric] is None),
                         keep_missing=metric == LATERAL_ROOT_COUNT, daylight_only=metric in SHOOT_COLOUR_METRICS)
 
 
-def assay_crossing_estimates(records, metric):
+def _unmeasured_series(records, metric, prefix):
+    """Seedling series of the values listed beside a root length in the `prefix`_ columns."""
     if metric not in ROOT_TOTAL_COMPONENTS and metric != 'total_root_length_cm':
         return {}
+    column = f'{prefix}_{metric}'
     return _seed_series((r for r in records if r['hours_from_reference'] is not None),
-                        lambda r: r.get(f'estimated_{metric}'), lambda r: r['hours_from_reference'],
+                        lambda r: r.get(column), lambda r: r['hours_from_reference'],
                         lambda r: (r['plate_id'], r['group'], r['seed_id']),
                         excluded=lambda r: _growth_measurement_excluded(r, metric), keep_missing=True)
+
+
+def assay_crossing_estimates(records, metric):
+    """Lengths estimated after a root crossing, drawn dashed on seedling charts."""
+    return _unmeasured_series(records, metric, 'estimated')
+
+
+def assay_night_fills(records, metric):
+    """Filled night values, drawn dashed on seedling charts."""
+    return _unmeasured_series(records, metric, 'night_filled')
 
 
 def assay_statistics(tracks, metric, groups=()):

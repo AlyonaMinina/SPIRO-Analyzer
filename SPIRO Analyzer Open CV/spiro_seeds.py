@@ -110,6 +110,36 @@ def _local_contrast(crop, mode):
     return contrast, center, noise, warm
 
 
+def reading_order(seeds: List[dict]) -> List[dict]:
+    """Seeds in reading order: rows top to bottom, each row left to right.
+
+    A new row starts where the next seed down is farther below the previous one
+    than half the usual spacing between neighbouring seeds, so a row sown slightly
+    tilted or uneven stays one row.
+    """
+    seeds = sorted(seeds, key=lambda s: float(s['cy']))
+    if len(seeds) < 2:
+        return seeds
+    points = np.array([(float(s['cx']), float(s['cy'])) for s in seeds])
+    distances = np.hypot(*(points[:, None] - points[None]).transpose(2, 0, 1))
+    np.fill_diagonal(distances, np.inf)
+    row_gap = max(10.0, 0.5 * float(np.median(distances.min(axis=1))))
+    rows = [[seeds[0]]]
+    for previous, seed in zip(seeds, seeds[1:]):
+        if float(seed['cy']) - float(previous['cy']) > row_gap:
+            rows.append([])
+        rows[-1].append(seed)
+    return [seed for row in rows for seed in sorted(row, key=lambda s: float(s['cx']))]
+
+
+def number_in_groups(seeds: List[dict]) -> List[dict]:
+    """Number the seeds of every group (roi_id) from 1 in reading order, as group_num."""
+    for rid in dict.fromkeys(s.get('roi_id') for s in seeds):
+        for number, seed in enumerate(reading_order([s for s in seeds if s.get('roi_id') == rid]), 1):
+            seed['group_num'] = number
+    return seeds
+
+
 def detect_seeds_in_roi(img: np.ndarray, roi: Tuple,
                          mode: str = 'day') -> List[dict]:
     """
@@ -141,11 +171,7 @@ def detect_seeds_in_roi(img: np.ndarray, roi: Tuple,
             'area_px': float(area),
         })
 
-    # Sort left→right, top→bottom (group by ~row, then x within row)
-    if seeds:
-        row_h = np.median([s['diameter_px'] for s in seeds]) * 2.5
-        seeds.sort(key=lambda s: (int(s['cy'] / max(1,row_h)), s['cx']))
-
+    seeds = reading_order(seeds)
     for i, s in enumerate(seeds):
         s['id'] = i + 1
 
@@ -227,10 +253,7 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
             ay = rows[-1]
             ax = cols[rows >= ay - 1].mean()
             seeds.append({'cx': float(x0 + ax), 'cy': float(y0 + ay), 'diameter_px': 4.0, 'area_px': float(area)})
-    seeds = [s for s in seeds if x <= s['cx'] < x + w and y <= s['cy'] < y + h]
-    if seeds:
-        row_h = np.median([s['diameter_px'] for s in seeds]) * 2.5
-        seeds.sort(key=lambda s: (int(s['cy'] / max(1, row_h)), s['cx']))
+    seeds = reading_order([s for s in seeds if x <= s['cx'] < x + w and y <= s['cy'] < y + h])
     for i, s in enumerate(seeds):
         s['id'] = i + 1
     return seeds

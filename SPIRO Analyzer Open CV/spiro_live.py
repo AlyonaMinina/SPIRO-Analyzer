@@ -18,7 +18,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.lines import Line2D
 from PIL import Image, ImageDraw, ImageFont
 
-from spiro_assays_v2 import SELECTED_FRAME, metric_name
+from spiro_assays_v2 import SELECTED_FRAME, metric_name, night_spans, shade_nights
 from spiro_base import BG, FG, GREEN, UI_FONT, piltk, playback_delay
 from spiro_charts import (COLORS, LATERAL_ROOT_COUNT, _chart_foreground, _figure, file_name, germination_curves,
                           group_colors, value_text)
@@ -181,7 +181,7 @@ class _LivePlateBase:
             x, y, w, h = roi['rect']
             color = self.palette.get(roi.get('name'), roi.get('color', '#cccccc'))
             (x0, y0), (x1, y1) = point(x, y), point(x + w, y + h)
-            draw.rectangle((x0, y0, x1, y1), outline=color, width=2)
+            draw.rectangle((x0, y0, x1, y1), outline=color, width=1)
             draw.text((x0 + 4, y0 + 3), str(roi.get('name', '')), fill=color, font=_font(13),
                       stroke_width=2, stroke_fill='#000000')
 
@@ -259,7 +259,7 @@ class _LivePlateBase:
             py = bottom - (value - ylo) / (yhi - ylo) * (bottom - top)
             if not top - 6 <= py <= bottom + 6:
                 continue
-            draw.ellipse((cx - 5, py - 5, cx + 5, py + 5), fill=color, outline='#ffffff', width=1)
+            draw.ellipse((cx - 4, py - 4, cx + 4, py + 4), fill=color, outline='#ffffff', width=1)
             if len(values) == 1 and text:
                 draw.text((cx + 9, py - 6), text, fill='#ffffff', font=_font(14), anchor='lb')
         return image
@@ -341,7 +341,7 @@ class LivePlate(_LivePlateBase):
             done = self.germinated(seed, idx)
             # Red until the seed germinates, then green, whatever its group's colour.
             color = GREEN if done else NOT_GERMINATED
-            draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=color, width=3 if done else 2)
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=color, width=2 if done else 1)
             draw.text((x, y - radius - 3), str(seed.get('group_num', seed['id'])), fill='#ffffff',
                       font=number_font, anchor='ms', stroke_width=2, stroke_fill='#000000')
 
@@ -350,8 +350,8 @@ class LivePlate(_LivePlateBase):
         single = len(self.curves) == 1
         for group, (x, y, _) in self.curves.items():
             color = self.palette.get(group, '#cccccc')
-            lines += ax.step(x, y, where='post', color=color, linewidth=2.6 if single else 2)
-            handles.append(Line2D([], [], color=color, linewidth=2, label=group))
+            lines += ax.step(x, y, where='post', color=color, linewidth=1.8 if single else 1.3)
+            handles.append(Line2D([], [], color=color, linewidth=1.5, label=group))
         ax.set_ylim(-2, 102)
         return lines, handles
 
@@ -463,7 +463,7 @@ class GrowthLivePlate(_LivePlateBase):
     def _draw_overlay(self, pil, idx, point, preview_scale):
         draw = ImageDraw.Draw(pil)
         self._draw_rois(draw, point)
-        width = max(2, min(5, round(1.2 * preview_scale)))
+        width = max(1, min(3, round(.6 * preview_scale)))
         frame = self.overlays.get(self.frames[idx].frame_idx, {})
         ids = {seed['id'] for seed in self.seeds}
         for sid, overlay in frame.items():
@@ -486,17 +486,20 @@ class GrowthLivePlate(_LivePlateBase):
             if not (0 <= x < pil.width and 0 <= y < pil.height):
                 continue
             color = self.ring.get(seed['id'], '#cccccc')
-            draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=color, width=2)
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=color, width=1)
             draw.text((x, y - radius - 3), str(seed.get('group_num', seed['id'])), fill=color,
                       font=number_font, anchor='ms', stroke_width=2, stroke_fill='#000000')
 
     def _plot(self, ax):
         lines, handles = [], []
         discrete = self.metric == LATERAL_ROOT_COUNT and self.group != ALL_GROUPS
+        if self.metric in SHOOT_COLOUR_METRICS:
+            # Colour is measured in daylight only: grey bands mark the nights.
+            shade_nights(ax, night_spans((self.time_of(i), frame.mode) for i, frame in enumerate(self.frames)))
         for label, color, x, y in self.lines:
-            lines += ax.plot(x, y, color=color, linewidth=2.6 if len(self.lines) == 1 else 1.8,
+            lines += ax.plot(x, y, color=color, linewidth=1.8 if len(self.lines) == 1 else 1.2,
                              drawstyle='steps-post' if discrete else 'default')
-            handles.append(Line2D([], [], color=color, linewidth=2, label=label))
+            handles.append(Line2D([], [], color=color, linewidth=1.5, label=label))
         if lines:
             top = max(float(np.nanmax(y)) for _, _, _, y in self.lines)
             ax.set_ylim(0, top * 1.08 if top > 0 else 1)

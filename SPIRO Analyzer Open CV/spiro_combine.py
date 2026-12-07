@@ -497,7 +497,7 @@ def germination_statistics(rows, order, plates=False):
         seeds = rows[rows['group'] == group]
         if seeds.empty:
             continue
-        x, y = km_curve(seeds)
+        _, y = km_curve(seeds)
         germinated = seeds[seeds['germinated']]
         values = (germinated.groupby('plate_id')['germination_h'].mean() if plates
                   else germinated['germination_h']).to_numpy(float)

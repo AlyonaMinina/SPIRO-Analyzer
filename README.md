@@ -35,7 +35,7 @@ SPIRO Analyzer opens the experiment folder that SPIRO creates. It needs the expe
 
 A ROI (region of interest) is a rectangle you draw on a plate around the seeds or seedlings of one test group, for example one genotype or one treatment. Everything inside it is analyzed as that group.
 
-1. **Open the experiment.** In the Experiment setup tab, click "Open experiment" and choose the experiment folder. Wait until the bar at the bottom of the window is full: the images are being loaded.
+1. **Open the experiment.** In the Image preparation tab, click "Open experiment" and choose the experiment folder. Wait until the bar at the bottom of the window is full: the images are being loaded.
 2. **Check the scale.** Under Scale calibration, check that the line lies along the scale bar on the plate. If not, move its ends and click "Apply". All lengths and areas depend on this.
 3. **Correct for drift (recommended).** Plates can shift slightly during a long time-lapse. Click "Run drift correction", compare the original and corrected images, and tick "Use corrected data for analysis" if the corrected images look steadier.
 4. **Track germination.** In the Seed germination tab:
@@ -54,9 +54,9 @@ Your work is saved as you go. When you open the same experiment folder again, SP
 </details>
 
 <details>
-<summary>Experiment setup </summary>
+<summary>Image preparation </summary>
 
-Here you can load an experiment, adjust dates and time stamps, correct for drift, set the scale in cm and crop out unnecessary image area.
+Image preparation (called preprocessing in earlier SPIRO versions) gets the time-lapse ready for analysis. Here you can load an experiment, adjust dates and time stamps, correct for drift, set the scale in cm and crop out unnecessary image area.
 
 **Step-by-step**
 
@@ -76,7 +76,17 @@ Here you can load an experiment, adjust dates and time stamps, correct for drift
 **Align frames and save edits**
 - Drift correction aligns each plate’s frames to a reference frame.
 - Compare the original and corrected images side by side, then tick "Use corrected data for analysis" if the alignment looks right.
-- "Save the edits" saves a session and can export corrected TIFF stacks, with optional cropping and night images in greyscale.
+- "Save the edits" saves a session and can export the corrected images, with optional cropping and night images in greyscale. Choose the format:
+  - TIFF: one stack per plate at full resolution, calibrated in cm, for measuring in ImageJ/Fiji;
+  - MP4: a video per plate, at most 1920 px wide or high, 10 frames per second, for slides and talks;
+  - GIF: an animation per plate, at most 720 px, 10 frames per second, for web pages and e-mail. GIFs are several times larger than MP4s: crop to the area you need.
+<br>
+
+**Troubleshooting**
+- Lengths or areas look too large or too small: check the calibration. If "Autodetect scale bar" picked the wrong object, enter the value in "Override (px/cm)", or align the line with the 1 cm scale bar.
+- Plants jump between frames or traces drift off the roots: run drift correction, compare the two previews and tick "Use corrected data for analysis". If the alignment is poor, choose another Reference frame and run it again.
+- Times are shifted, for example because the SPIRO clock was wrong: use "Edit experiment start…". It moves all timestamps by the same amount, so the intervals between images stay the same.
+- A plate is missing or has too few frames: check Experiment information. Plates and times are read from the filenames, so renamed files may not be found.
 </details>
 
 
@@ -90,7 +100,7 @@ Detect seeds per group per plate and track their germination.
 - Select a plate to be analyzed (you can analyze all or some plates, in any order).
 - Draw and name test groups.
 - Trim the time-lapse if needed.
-- Click "Detect seeds" and review their positions and masks in the plate preview.
+- Click "Detect seeds" and review their positions and masks in the plate preview. Seeds and seedlings are numbered within each group in reading order: rows top to bottom, each row left to right. The numbers follow when seeds are added or removed.
 - Use Segmentation settings to adjust sensitivity, if necessary.
 - Click "Track germination". The results are saved automatically.
 
@@ -109,6 +119,18 @@ Final germination is the percentage of analyzed seeds that germinated by the end
 **Live chart**
 <br>
 Plays the plate time-lapse beside the germination curve. Seeds are ringed in red until they germinate and in green from the germination frame on. "Export GIF / MP4" saves the animation, optionally with night frames in greyscale.
+
+**Troubleshooting**
+<br>
+Change Segmentation settings, then check the result in the plate preview before you track. "Reset to defaults" restores them, and "Load from saved results…" reuses the settings of an earlier run.
+- Seeds are missed or their masks are too small: move Mask sensitivity towards Fainter tissue. Masks take in agar, dust or neighbours: move it towards Stricter.
+- Masks include a bright ring of moisture around the seed: raise Ignore moisture halo.
+- Seed outlines are ragged, so noise looks like a protrusion: raise Seed outline smoothing.
+- Germination is called too early (swelling, moving seeds, condensation): raise "Consecutive frames to confirm" or "Minimum perimeter (× baseline)". Called too late, or missed for small radicles: lower them.
+- Seeds move or the plate shifts: use drift-corrected data (Image preparation).
+- Seeds outside the test groups are detected, or seeds are missing: redraw the groups so that they cover only the seeds to analyze. Trim the frame range to leave out frames before sowing or after the plate was disturbed.
+- Seed numbers change after a seed is added or removed or a group is redrawn: seeds are always numbered in reading order within their group. Results stay with the seed and the tabs show its current number; save results again to update saved files.
+- A single seed or frame is wrong: review it in the plate preview and with "Save masks for debugging".
 </details>
 
 <details>
@@ -120,13 +142,23 @@ Plays the plate time-lapse beside the germination curve. Seeds are ringed in red
 - If needed, adjust the frame range.
 - Choose what growth is normalized to, that is, which time point counts as 0 h: the germination event detected for each seed (requires the germination analysis to be done first), or any frame you pick ("User-defined time point"). Frames before it get negative times.
 - Tracking can use seed positions from the germination assay or find seedling anchors in the selected groups.
-- Preview segmentation on the current frame to compare settings such as Local median and Rolling ball before running tracking.
+- Preview segmentation on the current frame to compare settings such as Local median and Rolling ball before running tracking. Segmentation settings show the few settings most images need; the others are in the collapsed Advanced settings section, which is marked (changed) when any of them differs from its default.
 - Click "Track root systems".
 <br>
 
 **How roots are quantified**
 <br>
-SPIRO Analyzer traces the main root from the seedling base and uses connections and previous frames to identify branches. It sums the distance along each centerline in centimeters and reports primary length, summed lateral length, summed adventitious length, and total length. The total uses the components you select. Lateral root count is the number of resolved lateral traces on each seedling. The All groups count curve sums usable seedling counts, while the bar chart shows mean count per seedling.
+SPIRO Analyzer traces the main root from the root/shoot border: in daylight images, where the green-yellow hypocotyl turns into the white root; at night, where it was in the last daylight image. The hypocotyl is counted as shoot, not root. It uses connections and previous frames to identify branches. Each traced centerline is smoothed along its length over about 0.2 mm before it is measured, so pixel steps and small jitter within the root width do not add length; the preview draws the smoothed line. It sums the distance along each centerline in centimeters and reports primary length, summed lateral length, summed adventitious length, and total length. The total uses the components you select. With time-lapse constraints enabled, each frame's trace is used when it runs along the root traced before. The upper part set by *Upper root moved by the shoot* (2.5 cm by default) is left out of that check, as the shoot can push or lift it from the agar. A tip that is too faint to trace in one frame keeps its earlier trace. Roots slide on the agar as plants grow, so after a gap in imaging the root may lie up to twice as far from its earlier course and still be followed, and its growth limit counts from when it was last seen. The root/shoot border is fixed in the tissue and only wobbles as the crown lifts from the agar: when a daylight trace starts more than 1 mm lower along the root traced before, and the skipped stretch is covered by the shoot but is not clearly greener than the root below it, the earlier top is kept (a leaf lying against the upper root). Laterals emerge from mature tissue, leave the primary towards its tip or sideways, and grow, so a branch is removed from every frame when it is first seen on the young part near the primary tip, points back towards the seed, or grows less than set in Laterals must grow in their first 24 h (0.5 mm by default); these are background beside the tip, crossing roots of neighbouring seedlings, or stubs. Laterals first seen in the last 24 h of a run are not judged on growth. The young part is what the primary grew in the 24 h before, at most *No new laterals near the primary tip* (10 mm by default): a primary that stopped growing, as after agravitropic growth, can carry laterals up to its tip. A long root growing down from the crown beside a primary that grew down is an adventitious root even where it shares the outline of the primary; a trace that mostly runs along the shoot is a leaf edge and is not counted. *Use lateral roots as landmarks for the primary root* (Advanced settings, off by default) keeps the primary trace from running along an established lateral where the two touch. Thin straight lines that appear across part of a single image (camera readout glitches) are removed before tracing. Lateral root count is the number of resolved lateral traces on each seedling. The All groups count curve sums usable seedling counts, while the bar chart shows mean count per seedling.
+<br>
+
+**Fill night gaps**
+<br>
+Off by default. When a root length could not be measured in night frames, Fill night gaps between measured frames draws a straight line in time from the measured frame before the gap to the one after it. Each root category is filled on its own, only when it was measured on both sides, and never across a day frame or an overlap with another seedling; measured values are never replaced. Filled values are listed in separate night_filled columns of the measurements CSV, drawn dashed on individual seedling charts, and included in group means and statistics. Root growth follows a day/night rhythm, so a filled night shows the average growth over that night, not its course: compare results with and without filling. Switching it needs no new tracking.
+<br>
+
+**Touching seedlings and root crossings**
+<br>
+When the leaves or roots of neighbouring seedlings touch, they form one object in the image. SPIRO Analyzer divides it between the seedlings, starting from each seedling's base and its trace in the previous frame, so each root, including new growth at its tip, is measured on its own. Frames where the object cannot be divided are marked overlapping_seedlings. With time-lapse constraints enabled, a root length missing after a detected overlap can be estimated from recent growth rates, for up to two typical frame intervals or four hours, whichever is shorter. The measurements CSV lists estimates separately, individual seedling plots show them with a dashed line, and group statistics use measured values only.
 <br>
 
 **Time reference**
@@ -147,6 +179,25 @@ Plays the plate time-lapse beside a growth chart of one measurement. "Export GIF
 **Review and save results**
 <br>
 Use Measurements to inspect flagged values, jump to the source frame, or exclude a row or individual measurement. Tracking saves results for the plates processed so far. Use "Save results" after editing the time reference or exclusions to update the CSVs and charts.
+<br>
+
+**Troubleshooting**
+<br>
+Try a change with "Apply to current frame" on a few typical frames (a day and a night frame, early and late) before tracking the whole plate. "Reset to defaults" restores the settings, and "Load from saved results…" reuses those of an earlier run. The Advanced settings suit standard Arabidopsis plates; change them for unusual lighting, cameras or roots.
+- Faint or thin roots, root tips or laterals are broken or missing: move Mask sensitivity towards Fainter tissue. Agar, scratches or condensation are traced as roots: move it towards Stricter.
+- Dust and small specks join the traces: raise "Remove specks smaller than".
+- Uneven lighting leaves dark or bright patches in the mask: in Advanced settings, try the other Background method, or change Background scale or Rolling ball radius (smaller follows local shading, larger only broad shading). Rough mask edges: raise Root edge smoothing.
+- Root length drops or jumps between frames: keep "Apply time-lapse constraints" ticked. If a fast-growing root is cut short, raise Maximum root growth; if a crossing root is added to the tip, lower it.
+- After a gap in imaging the root keeps its earlier length for a few frames: it moved farther than twice its usual tolerance, and the new trace replaces it after "Keep lateral/adventitious roots seen in" frames. Growth over the whole gap is allowed, so no setting needs to change; exclude those few frames in Measurements if needed.
+- The upper root moves with the shoot and the trace restarts from the wrong place: raise "Upper root moved by the shoot". New growth of wavy, curling or agravitropic tips is not followed: raise Growing tip zone, the part near the tip that may change course between frames.
+- The primary root runs into a lateral that lies alongside it: tick "Use lateral roots as landmarks for the primary root".
+- A leaf droops onto the upper root: check where the trace starts in those frames. A leaf that tints the root green can move the start below the true root/shoot border, so the primary is too short from then on; exclude the primary length for those frames in Measurements.
+- Short false laterals appear and vanish: raise "Keep lateral/adventitious roots seen in" or "Laterals must grow in their first 24 h". Background near the primary tip is counted as laterals: raise "No new laterals near the primary tip". Real laterals are removed (short or slow roots, mutants, laterals close to the tip): lower these settings or set them to Off. A primary that has stopped growing keeps laterals up to its tip without any change.
+- A root from the crown is counted as adventitious in some frames and lateral in others: it can join the primary at the crown in one frame and lower down in another. Compare total root length, which includes both, or check both columns in Measurements.
+- Night frames lack lengths while day frames are fine: tick "Fill night gaps between measured frames" and compare the results with and without it.
+- The total length should leave out a root category: change "Include in total" and click "Recalculate total length"; no new tracking is needed.
+- Single values are wrong: use "Review flagged" in Measurements, jump to the frame with "Show frame", and exclude the row or untick "Include value" for one measurement. Trim the frame range to leave out frames after the roots reach the plate edge or each other.
+- Curves start at different times: change the time reference. "Save masks for debugging" shows what was segmented in each frame.
 </details>
 
 
@@ -163,12 +214,12 @@ Use Measurements to inspect flagged values, jump to the source frame, or exclude
 
 **Shoot area**
 <br>
-SPIRO Analyzer counts the pixels in the shoot mask and converts them to projected area in µm². A change in leaf angle or overlap can change the visible area. Night area estimates can use recent daylight outlines as a guide.
+The shoot includes the hypocotyl and ends at the root/shoot border, where the green-yellow hypocotyl turns into the white root. SPIRO Analyzer counts the pixels in the shoot mask and converts them to projected area in µm². A change in leaf angle or overlap can change the visible area. Night area estimates can use recent daylight outlines as a guide.
 <br>
 
 **How colour is quantified**
 <br>
-Green/red ratio is the mean green intensity divided by the mean red intensity inside the whole shoot mask. Green/blue ratio divides the same mean green intensity by the mean blue intensity. Both are measured on daylight frames only. If a 24-hour endpoint falls at night, SPIRO Analyzer uses the closest daylight frame and keeps the nominal endpoint label.
+Green/red ratio is the mean green intensity divided by the mean red intensity inside the whole shoot mask. Green/blue ratio divides the same mean green intensity by the mean blue intensity. Both are measured on daylight frames only. If a 24-hour endpoint falls at night, SPIRO Analyzer uses the closest daylight frame and keeps the nominal endpoint label. Colour charts and the live chart mark the nights with grey bands when the time axis counts from a selected frame; since germination, each seedling has its own time zero, so nights do not line up.
 <br>
 
 **How to read the colour ratios**
@@ -194,6 +245,17 @@ Plays the plate time-lapse beside a growth chart of one measurement. "Export GIF
 **Review and save results**
 <br>
 Use Measurements to review tracking status, jump to a frame, or exclude a row. Results include per-seedling data, group summaries and the available charts.
+<br>
+
+**Troubleshooting**
+<br>
+Check a change with "Apply to current frame" on a day and a night frame before tracking the plate.
+- Pale, yellowing or purple leaves are left out of the shoot: move Green tissue sensitivity towards Pale or yellowing. Agar, algae or reflections are counted as shoot: move it towards Clearly green.
+- Shoot outlines are too small or too large overall: change Mask sensitivity.
+- Small specks are added to the area: raise "Remove specks smaller than".
+- Area jumps when leaves of neighbouring seedlings touch: check those frames in Measurements and exclude them, or trim the frame range.
+- Colour ratios differ between experiments: compare groups within an experiment, as lighting and camera settings change the values.
+- Curves start at different times: change the time reference. "Save masks for debugging" shows what was segmented in each frame.
 </details>
 
 <details>
@@ -212,9 +274,23 @@ Use Measurements to review tracking status, jump to a frame, or exclude a row. R
 Growth comparisons use either individual seedlings or plate averages at each time point. Choose the unit that received the treatment. If the treatment was applied to whole plates, seedlings within each plate are subsamples. Germination uses the same T50 as the Seed germination tab. Each group can also be shown per experiment, to spot differences between SPIROs.
 <br>
 
+**Time axis**
+<br>
+For roots and shoots, choose the time reference the experiments were saved with. Saves hold only the reference chosen in the root or shoot tab, so the tab switches to the other one when no experiment has the current one. Experiments saved with a different reference are left out, with a warning.
+<br>
+
 **Save and repeat a comparison**
 <br>
 "Save combined results" exports data, statistics, charts as PNG and PDF, and a summary. The saved recipe records the input results and group selections, so you can reopen the same comparison with "Load recipe…".
+<br>
+
+**Troubleshooting**
+- An experiment is missing from the list of results: save its results in the germination, root or shoot tab first, then add it with "Add experiment…". "Use results from" picks an earlier save; the newest is used otherwise.
+- An experiment is left out with a warning: it was saved with another time reference. Change "Time measured from", or save it again with the matching reference in the root or shoot tab.
+- The same treatment appears as separate groups: give the groups the same combined name with "Rename…". Use "Exclude" for plates or groups that should not be compared.
+- Curves end at different times: tick "Limit to the shortest time-lapse".
+- p-values look too small when whole plates were treated: compare using Plate averages.
+- Change the order and colours of groups in "Chart order and colours". "Load recipe…" reopens a saved comparison.
 
 </details>
 
@@ -223,7 +299,7 @@ Growth comparisons use either individual seedlings or plate averages at each tim
 
 Everything is saved inside the experiment folder, in a folder called Analysis:
 - Germination, Root system and Shoot system: one folder per save, named with the date and time. Saving again creates a new folder, so earlier results are kept.
-- Time-lapse stacks: the drift-corrected TIFF stacks.
+- Time-lapse stacks: the drift-corrected TIFF stacks, GIFs or MP4 videos.
 - Working session: lets SPIRO Analyzer reopen the experiment where you left it.
 
 Inside each save, the folder Session parameters holds the settings used, so the analysis can be repeated.

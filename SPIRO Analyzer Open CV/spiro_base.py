@@ -28,7 +28,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from spiro_data    import load_experiment, load_display, load_full, DISPLAY_SCALE, DisplayCache
 from spiro_scale   import detect_scale_bar, px_per_cm_from_points
 from spiro_drift   import DriftResult, compute_drift_async, apply_warp, scale_warp
-from spiro_seeds   import (detect_seeds_in_roi, track_seeds_fullres, GerminationResult, SeedMeasurement,
+from spiro_seeds   import (detect_seeds_in_roi, number_in_groups, track_seeds_fullres, GerminationResult, SeedMeasurement,
                             detect_all_germinations, DEFAULT_PERIM_THRESH, DEFAULT_PERSIST_N)
 from spiro_charts  import (file_name, germination_events, germination_figure, germination_t50_table,
                            white_chart_exports)
@@ -631,7 +631,7 @@ class SpiroBase(tk.Tk):
     def _scale_press(self, event):
         """Detect scale-bar handle/body, otherwise start panning."""
         if self._first_day_img is None: return
-        ix, iy = self._canvas_to_full(event.x, event.y)
+        _, iy = self._canvas_to_full(event.x, event.y)
         self._drag_handle = None
         self._last_pan_xy = (event.x, event.y)
         if self._scale_p1 and self._scale_p2:
@@ -1178,14 +1178,12 @@ class SpiroBase(tk.Tk):
                 boundary = np.float32(roi['corners'])
                 seeds = [s for s in seeds
                          if cv2.pointPolygonTest(boundary, (s['cx'], s['cy']), False) >= 0]
-            seeds.sort(key=lambda s:(round(s['cy']/15),s['cx']))
 
-            for local_idx,s in enumerate(seeds):
+            for s in seeds:
                 s['genotype']=roi['name']
                 s['roi_id']=roi['id']
                 s['color']=roi['color']
                 s['id']=gid
-                s['group_num']=local_idx+1
                 s['plate_id']=pid
                 s['label']=f'{roi["name"]} ({pid})'
                 gid+=1
@@ -1195,7 +1193,7 @@ class SpiroBase(tk.Tk):
         if existing and not seeds_plate:
             self._seed_action_status.set(f'No seeds found on {pid}. Existing seeds kept.')
             return
-        self.plate_seeds[pid]=seeds_plate
+        self.plate_seeds[pid]=number_in_groups(seeds_plate)
         self._refresh_analysis([pid])
 
         pids=sorted(self.experiment.plates.keys()) if self.experiment else sorted(self.plate_seeds.keys())
@@ -1397,7 +1395,7 @@ class SpiroBase(tk.Tk):
         if not hit: return
         target=min(hit,key=lambda s:(s['cx']-ix)**2+(s['cy']-iy)**2)
         sid=target['id']
-        self.plate_seeds[pid]=[s for s in seeds if s['id']!=sid]
+        self.plate_seeds[pid]=number_in_groups([s for s in seeds if s['id']!=sid])
         self.plate_meas.get(pid,{}).pop(sid,None)
         self.plate_germ.get(pid,{}).pop(sid,None)
         self._invalidate_growth([pid])
@@ -1428,14 +1426,13 @@ class SpiroBase(tk.Tk):
                 break
         existing=self.plate_seeds.get(pid,[])
         new_id=max((s['id'] for s in existing),default=0)+1
-        g_seeds=[s for s in existing if s.get('genotype')==geno]
         new_seed={'id':new_id,'cx':ix,'cy':iy,
                   'diameter_px':22.0,'area_px':380.0,
                   'genotype':geno,'roi_id':roi_id,'color':color,
-                  'group_num':len(g_seeds)+1,'plate_id':pid,
+                  'plate_id':pid,
                   'label':f'{geno} ({pid})'}
         existing.append(new_seed)
-        self.plate_seeds[pid]=existing
+        self.plate_seeds[pid]=number_in_groups(existing)
         self._invalidate_growth([pid])
         self._seed_render()
         self._refresh_germ_table()
@@ -2311,14 +2308,14 @@ class SpiroBase(tk.Tk):
             # Restore seeds if present
             self.plate_seeds = {}
             for pid, seeds in session.get('plate_seeds', {}).items():
-                self.plate_seeds[pid] = [
+                # Renumbered on load: sessions from earlier versions may hold another order.
+                self.plate_seeds[pid] = number_in_groups([
                     {
                         'id': s.get('id'),
                         'cx': s.get('cx'),
                         'cy': s.get('cy'),
                         'genotype': s.get('genotype', ''),
                         'label': s.get('label', ''),
-                        'group_num': s.get('group_num', 0),
                         'color': s.get('color', ''),
                         'plate_id': pid,
                         'roi_id': s.get('roi_id', 0),
@@ -2326,7 +2323,7 @@ class SpiroBase(tk.Tk):
                         'area_px': s.get('area_px', 380.0),
                     }
                     for s in seeds
-                ]
+                ])
 
             def finish_load():
                 self._on_exp_loaded()

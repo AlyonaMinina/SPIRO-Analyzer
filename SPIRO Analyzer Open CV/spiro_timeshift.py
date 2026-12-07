@@ -52,12 +52,6 @@ def _stamp(path):
     return None, datetime.fromtimestamp(path.stat().st_mtime)
 
 
-def experiment_start(folder) -> Optional[datetime]:
-    """Earliest frame time over all plates, as the loader reads it."""
-    times = [_stamp(path)[1] for path in _plate_images(folder)]
-    return min(times) if times else None
-
-
 def plan_shift(folder, new_start: datetime) -> ShiftPlan:
     """Work out every rename for moving the earliest frame to new_start. Nothing is changed."""
     folder = Path(folder)

@@ -9,14 +9,24 @@ from string import ascii_lowercase
 
 import numpy as np
 from matplotlib import colormaps
+from matplotlib.collections import Collection
+from matplotlib.colors import to_hex, to_rgba
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+from matplotlib.text import Text
 from scipy.stats import t, tukey_hsd
 
 from spiro_growth import SHOOT_COLOUR_METRICS
 
 
-COLORS = ('#ee6960', '#55a7e1', '#79c754', '#efa343', '#b48adb',
-          '#27bba3', '#ed7da8', '#cdc669', '#8aa5a5', '#71bad2')
+# Soft colours that stay calm on the dark backgrounds; number 9 is a neutral grey.
+COLORS = ('#f0a9a1', '#8cc5f0', '#a4cb95', '#e2b482', '#ccb0e9',
+          '#7ed0be', '#eba7be', '#c6c180', '#bebebe', '#7dcbe4')
+# The same colours, deeper, for charts saved with a white background, where pale colours wash out.
+PRINT_COLORS = ('#ee6960', '#55a7e1', '#79c754', '#efa343', '#b48adb',
+                '#27bba3', '#ed7da8', '#cdc669', '#8f8f8f', '#71bad2')
+_DEEPER = dict(zip(COLORS, PRINT_COLORS))
 GROWTH_METRICS = {
     'root_length_cm': 'Primary root length (cm)',
     'lateral_root_length_cm': 'Lateral root length (cm)',
@@ -70,10 +80,42 @@ def value_text(value):
     return f'{value:.4g}'
 
 
+def _deeper(color):
+    """color with a soft palette colour swapped for its deeper print version, keeping its transparency."""
+    rgba = to_rgba(color)
+    deeper = _DEEPER.get(to_hex(rgba))
+    return to_rgba(deeper, rgba[3]) if deeper else color
+
+
+class _PrintFigure(Figure):
+    """A white-background figure that draws the palette in its deeper colours when saved."""
+
+    def savefig(self, *args, **kwargs):
+        for artist in self.findobj():
+            if isinstance(artist, Line2D):
+                pairs = [(artist.get_color, artist.set_color),
+                         (artist.get_markerfacecolor, artist.set_markerfacecolor),
+                         (artist.get_markeredgecolor, artist.set_markeredgecolor)]
+            elif isinstance(artist, (Patch, Collection)):
+                pairs = [(artist.get_facecolor, artist.set_facecolor), (artist.get_edgecolor, artist.set_edgecolor)]
+            elif isinstance(artist, Text):
+                pairs = [(artist.get_color, artist.set_color)]
+            else:
+                continue
+            for get, put in pairs:
+                color = get()
+                if isinstance(artist, Collection):
+                    if any(to_hex(c) in _DEEPER for c in color):
+                        put([_deeper(c) for c in color])
+                elif not (isinstance(color, str) and color in ('none', 'auto')) and _deeper(color) is not color:
+                    put(_deeper(color))
+        return super().savefig(*args, **kwargs)
+
+
 def _figure(title, ylabel, xlabel):
     white = _WHITE_EXPORT.get()
     foreground = _chart_foreground()
-    fig = Figure(figsize=(10.5, 6), dpi=110, facecolor='white' if white else '#111111', constrained_layout=True)
+    fig = (_PrintFigure if white else Figure)(figsize=(10.5, 6), dpi=110, facecolor='white' if white else '#111111', constrained_layout=True)
     ax = fig.subplots()
     ax.set_facecolor('white' if white else '#171717')
     ax.set(title=title, xlabel=xlabel, ylabel=ylabel)

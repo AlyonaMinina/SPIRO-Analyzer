@@ -19,8 +19,9 @@ import pandas as pd
 from spiro_assays_v2 import (GERMINATION, LATERAL_ROOT_COUNT, ROOT_LAYERS, ROOT_METRICS, ROOT_TOTAL_COMPONENTS,
                             SELECTED_FRAME, SHOOT_GREEN_RED, SHOOT_GREEN_BLUE,
                             SHOOT_LAYERS, SHOOT_METRICS, assay_chart, assay_crossing_estimates, assay_endpoints,
-                            assay_statistics, assay_tracks, load_growth_normalization, metric_name,
-                            selected_system_total, track_identities)
+                            assay_night_fills, assay_statistics, assay_tracks, load_growth_normalization, metric_name,
+                            night_spans, selected_system_total, track_identities)
+from spiro_growth import SHOOT_COLOUR_METRICS, night_gap_fills
 from spiro_charts import endpoint_figure, file_name, white_chart_exports
 from spiro_combine import (ASSAY_FOLDERS, ASSAYS, NORMALIZATIONS, PARAMETERS, RECIPE_FORMAT, SESSION_FOLDER, SETTINGS_FORMAT,
                            SINCE_GERMINATION, STACKS_FOLDER, Selection, _save_assay, combined_rows, default_colors,
@@ -31,7 +32,8 @@ from spiro_combine import (ASSAY_FOLDERS, ASSAYS, NORMALIZATIONS, PARAMETERS, RE
                            saved_file, saved_settings, stamped_saves, summary_text, unique_names, warnings as combine_warnings,
                            write_combined)
 from spiro_data import DISPLAY_SCALE, count_frames, load_display, load_full
-from spiro_drift import apply_warp, export_drift_stacks, night_grayscale_bgr, scale_warp
+from spiro_drift import (MOVIE_FPS, MOVIE_MAX_SIDE, STACK_FORMATS, apply_warp, export_drift_stacks,
+                         night_grayscale_bgr, scale_warp)
 from PIL import Image, ImageFilter
 
 from spiro_growth import (GROWTH_SEGMENTATION_DEFAULTS, LOCAL_MEDIAN, ROLLING_BALL, ROOT_SEGMENTATION_DEFAULTS,
@@ -45,7 +47,7 @@ import spiro_live
 from spiro_live import LIVE_CHART_VIEW, GrowthHost, LivePanel
 from spiro_seeds import (DEFAULT_PERIM_THRESH, DEFAULT_PERSIST_N, SEED_SEGMENTATION_DEFAULTS,
                          SEED_SEGMENTATION_LEGACY, GerminationResult, detect_seedlings_in_roi,
-                         measure_seed_full)
+                         measure_seed_full, number_in_groups)
 import spiro_style
 from spiro_style import (HEADING, HINT, MASK_CASING, PILL, WARNING, SleekSlider, apply_sleek_theme,
                          mask_swatch, share_fonts, use_palette)
@@ -79,20 +81,32 @@ ROOT_SETTINGS = (
     ('min_side_root_frames', 'Keep lateral/adventitious roots seen in', 1, 20, 1, 'Keep all', 'More frames',
      lambda value: 'All frames' if value <= 1 else f'≥ {value:g} frames'),
     ('tip_zone_mm', 'Growing tip zone', .5, 5, .5, 'Short', 'Long', lambda value: f'{value:g} mm'),
-    ('crown_zone_mm', 'Zone moved by the shoot', 0, 10, .5, 'None', 'Long',
+    ('crown_zone_mm', 'Upper root moved by the shoot', 0, 40, 1, 'None', 'Long',
      lambda value: 'Off' if value == 0 else f'{value:g} mm'),
     ('max_growth_mm_h', 'Maximum root growth', .1, 2, .1, 'Slow', 'Fast', lambda value: f'{value:g} mm/h'),
+    ('lateral_tip_gap_mm', 'No new laterals near the primary tip', 0, 30, 1, 'Anywhere', 'Far from tip',
+     lambda value: 'Off' if value == 0 else f'within {value:g} mm'),
+    ('lateral_min_growth_mm', 'Laterals must grow in their first 24 h', 0, 3, .1, 'Keep all', 'More growth',
+     lambda value: 'Off' if value == 0 else f'≥ {value:g} mm'),
 )
+# Earlier defaults whose meaning changed: a saved session holding one gets the
+# current default. The crown zone was the moved top (3 mm); it is now the upper
+# root left out when judging whether a new trace is the same root.
+REPLACED_DEFAULTS = {'crown_zone_mm': 3.0}
 # Settings that only apply with the time-lapse constraints switched on.
-CONSTRAINT_SETTINGS = {'min_side_root_frames', 'tip_zone_mm', 'crown_zone_mm', 'max_growth_mm_h'}
+CONSTRAINT_SETTINGS = {'min_side_root_frames', 'tip_zone_mm', 'crown_zone_mm', 'max_growth_mm_h',
+                       'lateral_tip_gap_mm', 'lateral_min_growth_mm', 'lateral_landmarks'}
 SHOOT_SETTINGS = (
     SENSITIVITY,
     ('green_sensitivity', 'Green tissue sensitivity', -1, 1, .1, 'Clearly green', 'Pale or yellowing',
      _sensitivity_text),
     SPECKS,
 )
+# Settings always shown; every other one sits in the collapsed Advanced settings section.
+BASIC_SETTINGS = {'sensitivity', 'green_sensitivity', 'min_speck_px', 'growth_constraints', 'halo', 'smoothing'}
 # On/off settings shown as checkboxes below the sliders.
-TOGGLE_SETTINGS = {'growth_constraints': 'Apply time-lapse constraints (roots cannot shrink or vanish)'}
+TOGGLE_SETTINGS = {'growth_constraints': 'Apply time-lapse constraints (roots cannot shrink or vanish)',
+                   'lateral_landmarks': 'Use lateral roots as landmarks for the primary root'}
 ROOT_ANCHOR_DETECTOR_VERSION = 4
 
 
@@ -470,25 +484,40 @@ class SegmentationSettings:
         self.vars, self.values, self.scales = {}, {}, {}
         self.background_mode = self.background_picker = None
         self.enabled = True
+        # Settings beyond the basic ones go into a section that starts collapsed.
+        self.advanced_keys = {key for key in defaults if key not in BASIC_SETTINGS}
+        basic = parent
+        self.advanced = self.advanced_header = None
+        if self.advanced_keys:
+            self.advanced = ttk.Frame(parent, style='Panel.TFrame')
+            self.advanced_open = False
+            ttk.Label(self.advanced, text='The defaults suit standard Arabidopsis plates. Change these for unusual '
+                      'images (lighting, camera) or roots (mutants, slow or short roots).',
+                      style='Sidebar.TLabel', foreground=HINT, wraplength=265).pack(anchor='w', pady=(4, 2))
+
+        def holder(key):
+            return self.advanced if key in self.advanced_keys else basic
+
         if 'background_method' in defaults:
             self.background_mode = tk.StringVar(value=self.current['background_method'])
-            ttk.Label(parent, text='Background method', style='Sidebar.TLabel').pack(anchor='w')
-            self.background_picker = ttk.Combobox(parent, textvariable=self.background_mode,
+            ttk.Label(holder('background_method'), text='Background method', style='Sidebar.TLabel').pack(anchor='w')
+            self.background_picker = ttk.Combobox(holder('background_method'), textvariable=self.background_mode,
                                                   values=(LOCAL_MEDIAN, ROLLING_BALL), state='readonly')
             self.background_picker.pack(fill='x', pady=(0, 4))
             self.background_picker.bind('<<ComboboxSelected>>', self._background_changed)
-        for key, title, low, high, step, left, right, text in specs:
-            head = ttk.Frame(parent, style='Panel.TFrame')
+        for key, title, low, high, _step, left, right, text in specs:
+            box = holder(key)
+            head = ttk.Frame(box, style='Panel.TFrame')
             head.pack(fill='x', pady=(6, 0))
             ttk.Label(head, text=title, style='Sidebar.TLabel').pack(side='left')
             self.values[key] = ttk.Label(head, text=text(self.current[key]), style='Sidebar.TLabel')
             self.values[key].pack(side='right')
             self.vars[key] = tk.DoubleVar(value=self.current[key])
-            scale = ttk.Scale(parent, from_=low, to=high, variable=self.vars[key],
+            scale = ttk.Scale(box, from_=low, to=high, variable=self.vars[key],
                               command=lambda _value, key=key: self._moved(key))
             scale.pack(fill='x')
             self.scales[key] = scale
-            ends = ttk.Frame(parent, style='Panel.TFrame')
+            ends = ttk.Frame(box, style='Panel.TFrame')
             ends.pack(fill='x')
             ttk.Label(ends, text=left, style='Small.Sidebar.TLabel').pack(side='left')
             ttk.Label(ends, text=right, style='Small.Sidebar.TLabel').pack(side='right')
@@ -496,10 +525,14 @@ class SegmentationSettings:
         for key, value in defaults.items():
             if isinstance(value, bool) and key in TOGGLE_SETTINGS:
                 self.toggles[key] = tk.BooleanVar(value=self.current[key])
-                self.checks[key] = ttk.Checkbutton(parent, text=TOGGLE_SETTINGS[key], variable=self.toggles[key],
+                self.checks[key] = ttk.Checkbutton(holder(key), text=TOGGLE_SETTINGS[key], variable=self.toggles[key],
                                                    command=lambda key=key: self._toggled(key),
                                                    style='Panel.TCheckbutton')
                 self.checks[key].pack(anchor='w', pady=(8, 0))
+        if self.advanced is not None:
+            self.advanced_header = ttk.Button(parent, command=self._toggle_advanced)
+            self.advanced_header.pack(anchor='w', fill='x', pady=(10, 0))
+            self._show_advanced_state()
         self.note = tk.StringVar()
         ttk.Label(parent, textvariable=self.note, style='Sidebar.TLabel', foreground=HINT,
                   wraplength=265).pack(anchor='w', pady=(6, 0))
@@ -515,11 +548,28 @@ class SegmentationSettings:
             self.load_button.pack(anchor='w', pady=(6, 0))
         self.set_enabled(True)
 
+    def _toggle_advanced(self):
+        self.advanced_open = not self.advanced_open
+        if self.advanced_open:
+            self.advanced.pack(fill='x', after=self.advanced_header)
+        else:
+            self.advanced.pack_forget()
+        self._show_advanced_state()
+
+    def _show_advanced_state(self):
+        """Header text: open or closed, and whether any advanced setting differs from its default."""
+        if self.advanced_header is None:
+            return
+        changed = any(self.current.get(key) != self.defaults[key] for key in self.advanced_keys)
+        arrow = '▾' if self.advanced_open else '▸'
+        self.advanced_header.configure(text=f'{arrow} Advanced settings' + (' (changed)' if changed else ''))
+
     def _background_changed(self, _event=None):
         method = self.background_mode.get()
         if method != self.current['background_method']:
             self.current['background_method'] = method
             self.set_enabled(self.enabled)
+            self._show_advanced_state()
             self.on_change()
 
     def _toggled(self, key):
@@ -527,6 +577,7 @@ class SegmentationSettings:
         if value != self.current[key]:
             self.current[key] = value
             self.set_enabled(self.enabled)
+            self._show_advanced_state()
             self.on_change()
 
     def _moved(self, key):
@@ -537,11 +588,15 @@ class SegmentationSettings:
         if value != self.current[key]:
             self.current[key] = value
             self.values[key].configure(text=self.specs[key][7](value))
+            self._show_advanced_state()
             self.on_change()
 
     def set(self, values):
         """Show saved values without reporting a change."""
         values = {**self.defaults, **(values if isinstance(values, dict) else {})}
+        for key, old_default in REPLACED_DEFAULTS.items():
+            if key in self.defaults and values.get(key) == old_default:
+                values[key] = self.defaults[key]
         if self.background_mode is not None:
             method = values['background_method']
             self.current['background_method'] = (method if method in (LOCAL_MEDIAN, ROLLING_BALL)
@@ -560,6 +615,7 @@ class SegmentationSettings:
             self.current[key] = value if isinstance(value, bool) else self.defaults[key]
             variable.set(self.current[key])
         self.set_enabled(self.enabled)
+        self._show_advanced_state()
 
     def reset(self):
         if self.current != self.defaults:
@@ -576,8 +632,8 @@ class SegmentationSettings:
             inactive |= CONSTRAINT_SETTINGS
         for key, scale in self.scales.items():
             scale.state(['!disabled'] if enabled and key not in inactive else ['disabled'])
-        for check in self.checks.values():
-            check.state(['!disabled'] if enabled else ['disabled'])
+        for key, check in self.checks.items():
+            check.state(['!disabled'] if enabled and key not in inactive else ['disabled'])
         for button in (self.reset_button, self.preview_button, self.load_button):
             button.configure(state='normal' if enabled else 'disabled')
 
@@ -680,6 +736,14 @@ class SystemAssay:
                                      command=self.recalculate_total, state='disabled')
             recalculate.pack(fill='x', pady=(4, 8))
             self.total_options.append(recalculate)
+        # Filling uses the measured rows only, so switching it needs no new tracking.
+        self.fill_nights = tk.BooleanVar(value=False)
+        if not self.is_shoot:
+            fill = ttk.Checkbutton(tracking, text='Fill night gaps between measured frames',
+                                   variable=self.fill_nights, command=self.fill_nights_changed,
+                                   style='Panel.TCheckbutton')
+            fill.pack(anchor='w', pady=(0, 6))
+            self.total_options.append(fill)
         self.save_button = ttk.Button(tracking, text='Save results', command=self.export)
         self.save_button.pack(anchor='w')
 
@@ -978,11 +1042,8 @@ class SystemAssay:
         return self._assign_seeds(self.seeds(), self.get_groups())
 
     def _assign_seeds(self, anchors, rois):
-        """Assign seedlings to groups and number them within each group as the germination tab does.
-
-        A seedling keeps its germination number while it stays in the same group. Any other
-        seedling takes the next free number in reading order: rows top to bottom, then left to right.
-        """
+        """Assign seedlings to groups and number them within each group as the germination tab
+        does: rows top to bottom, each row left to right."""
         seeds = []
         for seed in anchors:
             point = (float(seed['cx']), float(seed['cy']))
@@ -990,25 +1051,8 @@ class SystemAssay:
             same = next((r for r in hits if r['id'] == seed.get('roi_id')), None)
             roi = same or (hits[0] if hits else None)
             if roi:
-                seeds.append(dict(seed, roi_id=roi['id'], genotype=roi['name'], color=roi['color'],
-                                  group_num=seed.get('group_num') if same else None))
-        for rid in {seed['roi_id'] for seed in seeds}:
-            members = [seed for seed in seeds if seed['roi_id'] == rid]
-            used = set()
-            for seed in members:
-                number = seed['group_num']
-                if isinstance(number, int) and number > 0 and number not in used:
-                    used.add(number)
-                else:
-                    seed['group_num'] = None
-            number = 1
-            for seed in sorted((s for s in members if s['group_num'] is None),
-                               key=lambda s: (round(float(s['cy']) / 15), float(s['cx']))):
-                while number in used:
-                    number += 1
-                seed['group_num'] = number
-                used.add(number)
-        return seeds
+                seeds.append(dict(seed, roi_id=roi['id'], genotype=roi['name'], color=roi['color']))
+        return number_in_groups(seeds)
 
     def seedling_numbers(self, pid=None):
         """Current seedling number by seed id, so results from earlier runs show today's numbering."""
@@ -1137,6 +1181,13 @@ class SystemAssay:
         self.render()
         self.app._autosave_session()
         self.export()
+
+    def fill_nights_changed(self):
+        if self.app.inputs_locked():
+            return
+        self._data_changed()
+        self.render()
+        self.app._autosave_session()
 
     def range_changed(self, *_):
         if not self.pid or self._updating or self.app.inputs_locked():
@@ -1553,16 +1604,21 @@ class SystemAssay:
                         if scope not in available:
                             scope = min(available)
                         data = [r for r in data if r['total_components'] == scope]
-                tracks = assay_tracks(data, metric)
+                # Seedling charts draw filled nights dashed; group means and statistics include them.
+                tracks = assay_tracks(data, metric, night_fills=kind != 'Plate chart')
                 if kind == '24 h bar chart':
                     endpoints = assay_endpoints(tracks, metric, sorted(groups))
                     chart = endpoint_figure(endpoints, metric, 'hours_from_reference', self.metrics,
                                             f'Hours {mode.lower()}', scope=scope)
                 else:
                     plate = kind == 'Plate chart'
+                    nights = _colour_nights([r for r in data if r['plate_id'] == self.pid] if plate else data,
+                                            metric, mode)
                     chart = assay_chart(tracks, self.metrics[metric], mode, self.pid if plate else None, groups,
                                         scope, metric=metric, identities=track_identities(data) if plate else None,
-                                        estimates=assay_crossing_estimates(data, metric) if plate else None)
+                                        estimates=assay_crossing_estimates(data, metric) if plate else None,
+                                        fills=assay_night_fills(data, metric) if plate else None,
+                                        nights=nights)
                 self._chart = key, self.app._raster_chart(chart)
             self.app._draw_chart_canvas(self.canvas, self._chart[1], '')
             return
@@ -1658,7 +1714,7 @@ class SystemAssay:
                     if inside:
                         segments.append([start, end])
             for segment in segments:
-                self.canvas.create_line(*segment, fill=color, width=2, capstyle='round', joinstyle='round')
+                self.canvas.create_line(*segment, fill=color, width=1, capstyle='round', joinstyle='round')
 
     def reset(self):
         for state in (self.ranges, self.groups, self.anchors, self.results, self.total_selections, self.exclusions):
@@ -1682,6 +1738,7 @@ class SystemAssay:
         return {'ranges': self.ranges.copy(),
                 'inherited_group_edits': sorted(self.inherited_group_edits),
                 'total_selections': self.total_selections.copy(),
+                'fill_night_gaps': bool(self.fill_nights.get()),
                 'measurement_exclusions': {pid: [[*identity, sorted(metrics)] for identity, metrics in rows.items()]
                                            for pid, rows in self.exclusions.items()},
                 'segmentation': dict(self.segmentation.current),
@@ -1692,6 +1749,7 @@ class SystemAssay:
         if not isinstance(setup, dict):
             return
         self.segmentation.set(setup.get('segmentation'))
+        self.fill_nights.set(setup.get('fill_night_gaps') is True and not self.is_shoot)
         self.app._restore_frame_ranges(self.ranges, setup.get('ranges'), plates)
         self.inherited_group_edits.update(pid for pid in setup.get('inherited_group_edits', [])
                                           if pid in plates)
@@ -1767,7 +1825,7 @@ class SystemAssay:
             return
         app, pid = self.app, self.pid
         if not np.isfinite(app.px_per_cm) or app.px_per_cm <= 0:
-            messagebox.showwarning('Scale needed', 'Set the scale bar in Experiment setup first.', parent=app)
+            messagebox.showwarning('Scale needed', 'Set the scale bar in Image preparation first.', parent=app)
             return
         groups = self.get_groups()
         if not groups:
@@ -1894,15 +1952,21 @@ class SystemAssay:
             values[self.total_metric] = selected_system_total(values, components)
         return values
 
+    def _unmeasured_values(self, row, values, components):
+        """Estimated or filled values per root category (values); the total adds them to the
+        measured categories, and is given only when one of them stands in for a missing measurement."""
+        values = {metric: values.get(metric) for metric in self.total_components}
+        combined = {metric: getattr(row, metric) if getattr(row, metric) is not None else value
+                    for metric, value in values.items()}
+        values[self.total_metric] = (selected_system_total(combined, components)
+                                     if any(values[metric] is not None for metric in components) else None)
+        return values
+
     def _crossing_values(self, row, components):
         if self.is_shoot:
             return {}
-        estimates = {metric: getattr(row, f'estimated_{metric}') for metric in self.total_components}
-        combined = {metric: getattr(row, metric) if getattr(row, metric) is not None else value
-                    for metric, value in estimates.items()}
-        estimates[self.total_metric] = (selected_system_total(combined, components)
-                                        if any(estimates[metric] is not None for metric in components) else None)
-        return estimates
+        return self._unmeasured_values(
+            row, {metric: getattr(row, f'estimated_{metric}') for metric in self.total_components}, components)
 
     def _measurement_exclusions(self, pid, identity, components):
         manual = self.exclusions.get(pid, {}).get(identity, set())
@@ -1931,6 +1995,8 @@ class SystemAssay:
             actual = (self.app.plate_germ.get(pid, {})
                       if not time_from_frame and self.germination_available(pid) else {})
             numbers = self.seedling_numbers(pid)
+            filling = not self.is_shoot and self.fill_nights.get()
+            fills = night_gap_fills(result['rows']) if filling else {}
             for row in result['rows']:
                 onset = actual.get(row.seed_id)
                 germ_h = (onset.t_reported_h if onset and onset.germinated and onset.frame_reported is not None
@@ -1974,6 +2040,10 @@ class SystemAssay:
                                   else row.hidden_lateral_root_count)
                     record.update({f'estimated_{metric}': None if metric in excluded else value
                                    for metric, value in self._crossing_values(row, selected).items()})
+                    if filling:
+                        filled = self._unmeasured_values(row, fills.get((row.frame_idx, row.seed_id), {}), selected)
+                        record.update({f'night_filled_{metric}': None if metric in excluded else value
+                                       for metric, value in filled.items()})
                 records.append(record)
         return records
 
@@ -2041,19 +2111,27 @@ class SystemAssay:
         self.app._write_rows(out/f'{slug}_measurements_{suffix}.csv', _named_groups(records))
         all_curves, all_endpoints = [], []
         for metric, label in self.metrics.items():
-            tracks = assay_tracks(records, metric)
+            # Group means and statistics include filled nights (when filling is on); seedling charts
+            # draw them dashed beside the measured values.
+            tracks = assay_tracks(records, metric, night_fills=True)
             # Totals summed from different root parts are kept apart.
             cohorts = sorted(total_cohorts.items()) if metric == self.total_metric else [('', records)]
             for index, (scope, cohort) in enumerate(cohorts, 1):
-                cohort_tracks = assay_tracks(cohort, metric) if len(cohorts) > 1 else tracks
+                cohort_tracks = assay_tracks(cohort, metric, night_fills=True) if len(cohorts) > 1 else tracks
+                measured_tracks = assay_tracks(cohort, metric)
                 name = metric_name(label) + (f' (selection {index})' if len(cohorts) > 1 else '')
-                chart = assay_chart(cohort_tracks, label, mode, groups=groups, scope=scope, metric=metric)
+                nights = _colour_nights(cohort, metric, mode)
+                chart = assay_chart(cohort_tracks, label, mode, groups=groups, scope=scope, metric=metric,
+                                    nights=nights)
                 chart.savefig(out/f'{file_name(name)} for all groups.png')
                 estimates = assay_crossing_estimates(cohort, metric)
+                fills = assay_night_fills(cohort, metric)
                 cohort_groups = {r['group'] for r in cohort}
                 for group in sorted(cohort_groups):
-                    chart = assay_chart(cohort_tracks, label, mode, groups=groups, scope=scope, metric=metric,
-                                        estimates=estimates, group=group)
+                    chart = assay_chart(measured_tracks, label, mode, groups=groups, scope=scope, metric=metric,
+                                        estimates=estimates, fills=fills, group=group,
+                                        nights=_colour_nights([r for r in cohort if r['group'] == group],
+                                                              metric, mode))
                     chart.savefig(out/f'{file_name(name)} for group {file_name(group)}.png')
                 curves, endpoints = assay_statistics(cohort_tracks, metric, cohort_groups)
                 all_curves.extend(dict(row, total_components=scope) for row in curves)
@@ -2070,6 +2148,17 @@ class SystemAssay:
         for rows, name in ((all_curves, 'curve_statistics'), (all_endpoints, 'endpoint_statistics')):
             if rows:
                 self.app._write_rows(out/f'{slug}_{name}_{suffix}.csv', _named_groups(rows))
+
+
+def _colour_nights(records, metric, mode):
+    """Night spans to shade on a colour-ratio chart: colour is measured in daylight only.
+
+    Only on the time-lapse clock (since a selected frame), where nights fall at the same hours for every
+    seedling; since germination each seedling has its own time zero.
+    """
+    if metric not in SHOOT_COLOUR_METRICS or mode != SELECTED_FRAME:
+        return []
+    return night_spans((r['hours_from_reference'], r['mode']) for r in records)
 
 
 def _named_groups(rows):
@@ -2882,7 +2971,7 @@ class SpiroApp(SpiroBase):
 
     def _build_setup(self):
         page = ttk.Frame(self.nb)
-        self.nb.add(page, text='  Experiment setup  ')
+        self.nb.add(page, text='  Image preparation  ')
         self._load_var = tk.StringVar()
         footer, self._load_prog = self._progress_footer(page, self._load_var)
         self._load_footer = footer
@@ -2957,10 +3046,30 @@ class SpiroApp(SpiroBase):
         self._use_drift_btn.pack(anchor='w')
         self._save_edits_step = save = sidebar.step('Save the edits')
         self._export_corrected_stacks = tk.BooleanVar(value=False)
-        self._save_drift_tiff_btn = ttk.Checkbutton(save, text='Save drift-corrected TIFF stacks',
+        self._save_drift_tiff_btn = ttk.Checkbutton(save, text='Save drift-corrected image stacks',
                                                     variable=self._export_corrected_stacks,
                                                     style='Panel.TCheckbutton')
         self._save_drift_tiff_btn.pack(anchor='w')
+        row = ttk.Frame(save, style='Panel.TFrame')
+        row.pack(fill='x', pady=(2, 0), padx=(22, 0))
+        ttk.Label(row, text='Format', style='Panel.TLabel').pack(side='left')
+        self._stack_format = tk.StringVar(value='TIFF')
+        self._stack_format_combo = ttk.Combobox(row, textvariable=self._stack_format, values=tuple(STACK_FORMATS),
+                                                state='readonly', width=7, font=UI_FONT)
+        self._stack_format_combo.pack(side='right')
+        self._stack_format_hint = tk.StringVar()
+        ttk.Label(save, textvariable=self._stack_format_hint, style='Small.Sidebar.TLabel',
+                  wraplength=243).pack(anchor='w', padx=(22, 0), pady=(2, 4))
+
+        def describe(*_):
+            chosen = self._stack_format.get()
+            self._stack_format_hint.set(
+                'Full resolution, calibrated in cm: for measuring in ImageJ/Fiji.' if chosen == 'TIFF' else
+                f'At most {MOVIE_MAX_SIDE[STACK_FORMATS[chosen]]} px wide or high, {MOVIE_FPS} frames per second: '
+                + ('for slides and talks.' if chosen == 'MP4' else
+                   'for web pages and e-mail. For slides, MP4 is sharper and several times smaller.'))
+        self._stack_format.trace_add('write', describe)
+        describe()
         self._night_grayscale = tk.BooleanVar(value=False)
         self._night_grayscale_btn = ttk.Checkbutton(save, text='Convert night images to greyscale',
                                                     variable=self._night_grayscale, style='Panel.TCheckbutton',
@@ -3326,12 +3435,14 @@ class SpiroApp(SpiroBase):
             return
         exp = self.experiment
         save_stacks = self._export_corrected_stacks.get()
+        stack_format = self._stack_format.get()
+        tiff = stack_format == 'TIFF'
         grayscale = self._night_grayscale.get()
         scale = self.px_per_cm
         plates = []
         crop_rois = {}
         if save_stacks:
-            if not np.isfinite(scale) or scale <= 0:
+            if tiff and (not np.isfinite(scale) or scale <= 0):
                 messagebox.showwarning('Calibration required', 'Set the scale before saving calibrated TIFFs.',
                                        parent=self)
                 return
@@ -3340,7 +3451,7 @@ class SpiroApp(SpiroBase):
                 if result is not None and result.reference_idx is not None:
                     plates.append((pid, plate.frames, result))
             if not plates:
-                messagebox.showwarning('Drift correction required', 'Run drift correction before saving TIFF stacks.',
+                messagebox.showwarning('Drift correction required', 'Run drift correction before saving image stacks.',
                                        parent=self)
                 return
             if self._crop_roi() is not None:
@@ -3350,8 +3461,9 @@ class SpiroApp(SpiroBase):
         saved = [pid for pid, _, _ in plates] if save_stacks else sorted(snapshot.get('drift_results', {}))
         fingerprints = {pid: self._fingerprint(snapshot.get('drift_results', {}).get(pid),
                                                snapshot.get('drift_references', {}).get(pid)) for pid in saved}
-        settings = {'stacks_saved': save_stacks, 'night_greyscale': grayscale, 'crop': crop_rois,
-                    'px_per_cm': scale if save_stacks else None,
+        settings = {'stacks_saved': save_stacks, 'stack_format': stack_format if save_stacks else None,
+                    'night_greyscale': grayscale, 'crop': crop_rois,
+                    'px_per_cm': scale if save_stacks and tiff else None,
                     'processed_plates': sorted(fingerprints), 'plate_fingerprints': fingerprints}
         replacement = self._superseded_save(folder, settings)
         try:
@@ -3376,7 +3488,7 @@ class SpiroApp(SpiroBase):
             self._setup_save_job = None
             self._drift_set_running(False)
             if errors:
-                self._setup_save.finish('Saving incomplete · TIFF export failed' if session_saved else
+                self._setup_save.finish(f'Saving incomplete · {stack_format} export failed' if session_saved else
                                         'Saving failed')
                 messagebox.showwarning('Save the edits', '\n'.join(errors), parent=self)
             else:
@@ -3396,7 +3508,8 @@ class SpiroApp(SpiroBase):
                         try:
                             _, errors = export_drift_stacks(
                                 stage, plates, lambda *args: self.after(0, update, *args),
-                                px_per_cm=scale, grayscale_night=grayscale, crop_rois=crop_rois)
+                                px_per_cm=scale if tiff else None, grayscale_night=grayscale,
+                                crop_rois=crop_rois, stack_format=stack_format)
                         except Exception as error:
                             errors = [str(error)]
             except Exception as error:
@@ -3549,18 +3662,16 @@ class SpiroApp(SpiroBase):
         if not pid:
             return
         self.plate_rois[pid] = self._copy_rois(rois)
-        seeds, counts = [], {}
+        seeds = []
         for seed in self.plate_seeds.get(pid, []):
             point = (float(seed['cx']), float(seed['cy']))
             hits = [r for r in rois if self._roi_contains(r, point)]
             same = next((r for r in hits if r['id'] == seed.get('roi_id')), None)
             roi = same or (hits[0] if hits else None)
             if roi:
-                rid = roi['id']
-                counts[rid] = counts.get(rid, 0)+1
-                seeds.append(dict(seed, roi_id=rid, genotype=roi['name'], color=roi['color'],
-                                  group_num=counts[rid], label=f'{roi["name"]} ({pid})'))
-        self.plate_seeds[pid] = seeds
+                seeds.append(dict(seed, roi_id=roi['id'], genotype=roi['name'], color=roi['color'],
+                                  label=f'{roi["name"]} ({pid})'))
+        self.plate_seeds[pid] = number_in_groups(seeds)
         self._refresh_analysis([pid])
         self._autosave_session()
         self._seed_render()
@@ -4111,6 +4222,7 @@ class SpiroApp(SpiroBase):
         self._drift_ref_combo.configure(state='readonly' if ready and not locked else 'disabled')
         self._use_drift_btn.configure(state='normal' if ready and not locked else 'disabled')
         self._save_drift_tiff_btn.configure(state='normal' if ready and self._setup_save_job is None else 'disabled')
+        self._stack_format_combo.configure(state='readonly' if ready and self._setup_save_job is None else 'disabled')
         self._night_grayscale_btn.configure(state='normal' if ready and self._setup_save_job is None else 'disabled')
         self._save_edits_btn.configure(command=self._save_setup_edits if ready and not locked else None)
         self._update_crop_controls()
@@ -4517,6 +4629,7 @@ class SpiroApp(SpiroBase):
         self._germ_segmentation.note.set('')
         self._germ_trial = None
         self._export_corrected_stacks.set(False)
+        self._stack_format.set('TIFF')
         self._night_grayscale.set(False)
         self._stack_crop_state = None
         self._drift_plate_combo.set_plates(plates)
@@ -4609,6 +4722,7 @@ class SpiroApp(SpiroBase):
                                                           'overrides': self.growth_normalization_overrides.copy()}
             snapshot['setup_edits'] = {'grayscale_night': self._night_grayscale.get(),
                                        'save_corrected_stacks': self._export_corrected_stacks.get(),
+                                       'stack_format': self._stack_format.get(),
                                        'crop': dict(self._stack_crop_state) if self._stack_crop_state else None}
             snapshot['seed_segmentation'] = dict(self._germ_segmentation.current)
         return snapshot
@@ -4620,6 +4734,8 @@ class SpiroApp(SpiroBase):
         if isinstance(edits, dict):
             self._night_grayscale.set(edits.get('grayscale_night') is True)
             self._export_corrected_stacks.set(edits.get('save_corrected_stacks') is True)
+            self._stack_format.set(edits.get('stack_format') if edits.get('stack_format') in STACK_FORMATS
+                                   else 'TIFF')
             crop = edits.get('crop')
             if not isinstance(crop, dict):
                 # Older sessions stored one crop per plate; use the first as the experiment crop.

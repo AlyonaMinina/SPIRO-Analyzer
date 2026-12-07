@@ -296,6 +296,85 @@ def night_grayscale_bgr(image: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
 
+# Export formats and their file endings. TIFF keeps full resolution and the cm calibration; GIF and MP4 are
+# for slides and talks, so they are scaled down: a full plate would make GIFs of hundreds of megabytes.
+STACK_FORMATS = {'TIFF': '.tif', 'GIF': '.gif', 'MP4': '.mp4'}
+MOVIE_MAX_SIDE = {'.gif': 720, '.mp4': 1920}
+MOVIE_FPS = 10
+
+
+def _crop_box(shape, crop_roi):
+    """The crop ROI (fractions of the reference image) as pixel bounds left, top, right, bottom."""
+    h, w = shape[:2]
+    if crop_roi is None:
+        return 0, 0, w, h
+    x0, y0, x1, y1 = crop_roi
+    if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+        raise ValueError('The crop ROI must be inside the reference image.')
+    left, right = round(x0*w), round(x1*w)
+    top, bottom = round(y0*h), round(y1*h)
+    if left == right or top == bottom:
+        raise ValueError('The crop ROI is smaller than one image pixel.')
+    return left, top, right, bottom
+
+
+def _registered_frames(frames, result, reference, box, grayscale_night, progress_cb=None):
+    """Yield the registered frames as BGR images, cropped to box, reporting each one done."""
+    ref = result.reference_idx
+    h, w = reference.shape[:2]
+    left, top, right, bottom = box
+    indices = [i for i, status in enumerate(result.frame_status) if status in ('Reference', 'Registered')]
+    for page, i in enumerate(indices, 1):
+        image = reference if i == ref else apply_warp(load_full(frames[i].path), result.get_warp(i), (w, h))
+        image = image[top:bottom, left:right]
+        if grayscale_night and frames[i].mode == 'night':
+            image = night_grayscale_bgr(image)
+        # Reported before handing the frame over: writers stop asking after the last frame.
+        if progress_cb:
+            progress_cb(page)
+        yield image
+
+
+def save_drift_movie(path: Path, frames: List[FrameInfo], result: DriftResult, progress_cb=None,
+                     *, grayscale_night=False, crop_roi=None):
+    """Write registered frames as an animated GIF or an MP4 video, chosen by the file ending."""
+    ending = path.suffix.lower()
+    reference = load_full(frames[result.reference_idx].path)
+    box = _crop_box(reference.shape, crop_roi)
+    width, height = box[2] - box[0], box[3] - box[1]
+    factor = min(1.0, MOVIE_MAX_SIDE[ending] / max(width, height))
+    size = (max(2, round(width * factor)), max(2, round(height * factor)))
+    if ending == '.mp4':
+        size = (size[0] - size[0] % 2, size[1] - size[1] % 2)    # video encoders need even sizes
+
+    def images():
+        for image in _registered_frames(frames, result, reference, box, grayscale_night, progress_cb):
+            yield image if image.shape[1::-1] == size else cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+
+    partial = path.with_suffix(f'.{uuid4().hex}.partial{ending}')
+    try:
+        if ending == '.gif':
+            from PIL import Image
+            # Each frame gets its own 256-colour palette, so day and night frames both keep their colours.
+            # Median cut keeps the smooth agar gradients; the faster octree leaves blotches and grey bands.
+            first, *rest = (Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB)).quantize(
+                256, method=Image.Quantize.MEDIANCUT) for image in images())
+            first.save(partial, format='GIF', save_all=True, append_images=rest,
+                       duration=round(1000 / MOVIE_FPS), loop=0)
+        else:
+            writer = cv2.VideoWriter(str(partial), cv2.VideoWriter_fourcc(*'mp4v'), MOVIE_FPS, size)
+            if not writer.isOpened():
+                raise RuntimeError('this computer cannot write MP4 videos with OpenCV.')
+            try:
+                for image in images():
+                    writer.write(image)
+            finally:
+                writer.release()
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
 def save_drift_stack(path: Path, frames: List[FrameInfo], result: DriftResult, progress_cb=None,
                      *, px_per_cm=None, grayscale_night=False, crop_roi=None):
     """Write registered frames, optionally cropped in the reference image's coordinate system."""
@@ -305,7 +384,6 @@ def save_drift_stack(path: Path, frames: List[FrameInfo], result: DriftResult, p
                if status in ('Reference', 'Registered')]
     ref = result.reference_idx
     reference = load_full(frames[ref].path)
-    h, w = reference.shape[:2]
     metadata = {
         'axes': 'TYXS',
         'reference_frame': ref + 1,
@@ -323,28 +401,14 @@ def save_drift_stack(path: Path, frames: List[FrameInfo], result: DriftResult, p
         metadata['pixels_per_cm'] = float(px_per_cm)
     if grayscale_night:
         metadata['night_grayscale'] = True
-    left, top, right, bottom = 0, 0, w, h
+    box = left, top, right, bottom = _crop_box(reference.shape, crop_roi)
     if crop_roi is not None:
-        x0, y0, x1, y1 = crop_roi
-        if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
-            raise ValueError('The crop ROI must be inside the reference image.')
-        left, right = round(x0*w), round(x1*w)
-        top, bottom = round(y0*h), round(y1*h)
-        if left == right or top == bottom:
-            raise ValueError('The crop ROI is smaller than one image pixel.')
         metadata['crop_roi'] = {'left': left, 'top': top, 'width': right-left, 'height': bottom-top}
     page_shape = (bottom-top, right-left, *reference.shape[2:])
 
     def pages():
-        for page, i in enumerate(indices, 1):
-            image = reference if i == ref else apply_warp(
-                load_full(frames[i].path), result.get_warp(i), (w, h))
-            image = image[top:bottom, left:right]
-            if grayscale_night and frames[i].mode == 'night':
-                image = night_grayscale_bgr(image)
+        for image in _registered_frames(frames, result, reference, box, grayscale_night, progress_cb):
             yield cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-            if progress_cb:
-                progress_cb(page)
 
     partial = path.with_suffix(f'.{uuid4().hex}.partial.tif')
     try:
@@ -358,8 +422,9 @@ def save_drift_stack(path: Path, frames: List[FrameInfo], result: DriftResult, p
 
 
 def export_drift_stacks(destination: Path, plates, progress_cb=None, *, px_per_cm=None, grayscale_night=False,
-                        crop_rois=None):
-    """Write one stable filename per plate in the experiment results folder."""
+                        crop_rois=None, stack_format='TIFF'):
+    """Write one stable filename per plate in the experiment results folder, as TIFF, GIF or MP4."""
+    ending = STACK_FORMATS[stack_format]
     destination.mkdir(parents=True, exist_ok=True)
 
     sizes = [sum(s in ('Reference', 'Registered') for s in result.frame_status)
@@ -374,9 +439,14 @@ def export_drift_stacks(destination: Path, plates, progress_cb=None, *, px_per_c
 
         progress(0)
         try:
-            save_drift_stack(destination / f'{pid}-drift-corrected.tif', frames, result, progress,
-                             px_per_cm=px_per_cm, grayscale_night=grayscale_night,
-                             crop_roi=None if crop_rois is None else crop_rois.get(pid))
+            path = destination / f'{pid}-drift-corrected{ending}'
+            crop_roi = None if crop_rois is None else crop_rois.get(pid)
+            if ending == '.tif':
+                save_drift_stack(path, frames, result, progress, px_per_cm=px_per_cm,
+                                 grayscale_night=grayscale_night, crop_roi=crop_roi)
+            else:
+                save_drift_movie(path, frames, result, progress, grayscale_night=grayscale_night,
+                                 crop_roi=crop_roi)
         except Exception as exc:
             errors.append(f'{pid}: {exc}')
         completed += size
