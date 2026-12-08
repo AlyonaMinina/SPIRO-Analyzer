@@ -1,11 +1,14 @@
 """SPIRO Analyzer (OpenCV) v1. Start it with `python spiro_analyzer_openCV_v1.py`."""
 
+import gzip
 import hashlib
 import json
+import pickle
 import math
 import re
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from datetime import datetime
@@ -108,6 +111,21 @@ BASIC_SETTINGS = {'sensitivity', 'green_sensitivity', 'min_speck_px', 'growth_co
 TOGGLE_SETTINGS = {'growth_constraints': 'Apply time-lapse constraints (roots cannot shrink or vanish)',
                    'lateral_landmarks': 'Use lateral roots as landmarks for the primary root'}
 ROOT_ANCHOR_DETECTOR_VERSION = 8   # 8: no stemless seed blobs away from the seedling row; 7: no anchors beside pen marks; 6: shoot specks on a root don't pull the anchor down
+
+GROUP_ROWS = 8      # the group list grows to this many rows before it scrolls
+
+# Tracking results kept on disk per plate (in the experiment's analysis folder), so a crash or closing the
+# Analyzer costs no re-tracking. Raise the version when the cached result's layout changes.
+TRACKING_CACHE_FOLDER = '.tracking cache'
+TRACKING_CACHE_VERSION = 1
+_CODE_VERSION = []
+
+
+def tracking_code_version():
+    """A digest of the tracking code: results tracked by older code are never reused."""
+    if not _CODE_VERSION:
+        _CODE_VERSION.append(hashlib.sha1(Path(track_growth.__code__.co_filename).read_bytes()).hexdigest())
+    return _CODE_VERSION[0]
 
 
 def _full_resolution_view(full, display_shape, interior, scale, crop, size):
@@ -354,15 +372,23 @@ class GroupEditor:
         self.edit = None
         self.toggle = None
         self.drag = None
-        self.list = ttk.Treeview(panel, columns=('group', 'condition'), show='headings', height=3)
+        holder = ttk.Frame(panel, style='Panel.TFrame')
+        holder.pack(fill='x')
+        self.list = ttk.Treeview(holder, columns=('group', 'condition'), show='headings', height=3)
         self.list.heading('group', text='Group')
         self.list.heading('condition', text='Condition')
         self.list.column('group', width=150)
         self.list.column('condition', width=100)
         # The Condition column shows only with conditions switched on (see refresh).
         self.list.configure(displaycolumns=('group', 'condition') if app.separate_conditions.get() else ('group',))
-        self.list.pack(fill='x')
+        # The list grows with the groups up to GROUP_ROWS rows; beyond that it scrolls (see refresh).
+        self.scrollbar = ttk.Scrollbar(holder, orient='vertical', command=self.list.yview)
+        self.list.configure(yscrollcommand=self.scrollbar.set)
+        self.list.pack(side='left', fill='x', expand=True)
         self.list.bind('<Configure>', self._split_columns, add='+')
+        for event in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
+            self.list.bind(event, self._wheel)
+        self._finish_edit = None    # commits the cell being edited, if any (see edit_cell)
         # One setting for the whole experiment, shown in every assay's group step.
         self.conditions = ttk.Checkbutton(panel, text='Indicate condition separately from the group name',
                                           variable=app.separate_conditions, command=app._conditions_changed,
@@ -458,11 +484,27 @@ class GroupEditor:
         shown = self.app.separate_conditions.get()
         self.list.configure(displaycolumns=('group', 'condition') if shown else ('group',))
         self._split_columns()
-        for roi in self.get_rois():
+        rois = self.get_rois()
+        for roi in rois:
             self.list.insert('', 'end', iid=str(roi['id']), values=(roi['name'], roi.get('condition', '')))
+        self.list.configure(height=max(3, min(len(rois), GROUP_ROWS)))
+        if len(rois) > GROUP_ROWS:
+            self.scrollbar.pack(side='right', fill='y')
+        else:
+            self.scrollbar.pack_forget()
         if selected and self.list.exists(selected[0]):
             self.list.selection_set(selected[0])
         self.update_state()
+
+    def _wheel(self, event):
+        """The wheel scrolls the list when it has rows out of view, and otherwise the sidebar, as anywhere else
+        in it: never both, never neither."""
+        if len(self.list.get_children()) > GROUP_ROWS:
+            delta = getattr(event, 'delta', 0) or (1 if event.num == 4 else -1)
+            self.list.yview_scroll(-1 if delta > 0 else 1, 'units')
+        elif self.sidebar is not None:
+            self.sidebar._wheel(event)
+        return 'break'
 
     def _split_columns(self, _event=None):
         """With conditions shown, Group and Condition each take half the list, so Condition is always in view
@@ -505,6 +547,9 @@ class GroupEditor:
 
     def edit_cell(self, row, column):
         """Edit a Group or Condition cell in place: type, or pick a name used before from the dropdown."""
+        # A cell still being edited is committed first, so a name just typed there is in this dropdown already.
+        if self._finish_edit is not None:
+            self._finish_edit(True)
         roi = next((r for r in self.get_rois() if str(r['id']) == row), None)
         cell = self.list.bbox(row, column)
         if roi is None or not cell:
@@ -524,6 +569,7 @@ class GroupEditor:
             if finished:
                 return
             finished = True
+            self._finish_edit = None
             text = tidy_label(value.get())      # the typed spelling stands; see set_label
             box.destroy()
             if keep:
@@ -537,6 +583,7 @@ class GroupEditor:
                     finish(True)
             box.after(100, check)
 
+        self._finish_edit = finish
         box.bind('<Return>', lambda _e: finish(True))
         box.bind('<<ComboboxSelected>>', lambda _e: finish(True))
         box.bind('<Escape>', lambda _e: finish(False))
@@ -658,6 +705,9 @@ class SaveIndicator:
         percent = 100 * min(done, total) / max(1, total)
         self.bar['value'] = percent
         self.text.set(f'Saving results… {percent:.0f}%')
+
+    def paused(self):
+        self.text.set('Saving paused while tracking…')
 
     def finish(self, text=''):
         self.bar.stop()
@@ -1991,14 +2041,7 @@ class SystemAssay:
             return
         if self.app.growth_normalization_default is None:
             self.app.growth_normalization_default = self._time_settings(pid)
-        # All existing anchors help reject merged components. Only seedlings
-        # selected by a group receive an onset and generate measurements.
-        included = {s['id']: s for s in assigned}
-        seeds = [dict(included.get(s['id'], s)) for s in self.seeds()]
-        actual, measurements = self._growth_history(pid)
-        onsets = self._growth_onsets(assigned, actual, frames[0])
-        scale = app.px_per_cm
-        segmentation = dict(self.segmentation.current)
+        seeds, onsets, measurements, scale, segmentation, key = self._tracking_inputs(pid, frames, assigned, drift)
         full_frames = self.frames()
         job = app._system_job = object()
         app._system_job_pane = self
@@ -2022,6 +2065,7 @@ class SystemAssay:
                 self.status.set('No seedlings reached the selected frame range')
                 return
             self.results[pid] = result
+            self._cache_result(pid, result, key)
             self._data_changed()
             self.update_state()
             self.refresh_progress()
@@ -2069,6 +2113,103 @@ class SystemAssay:
                 app.after(0, finish, result)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _tracking_inputs(self, pid, frames, assigned, drift):
+        """What tracking a plate uses, and a key that changes whenever any of it does: frames, seedlings,
+        germination onsets, scale, drift correction, segmentation settings and the tracking code."""
+        # All existing anchors help reject merged components. Only seedlings
+        # selected by a group receive an onset and generate measurements.
+        included = {s['id']: s for s in assigned}
+        seeds = [dict(included.get(s['id'], s)) for s in self.seeds(pid)]
+        actual, measurements = self._growth_history(pid)
+        onsets = self._growth_onsets(assigned, actual, frames[0])
+        scale = self.app.px_per_cm
+        segmentation = dict(self.segmentation.current)
+        # Rounded summaries, identical whether the inputs were just computed or reloaded from the session.
+        # Group names and conditions only label results, so they stay out of the key.
+        r = lambda value: None if value is None else round(float(value), 3)
+        key = self.app._fingerprint({
+            'cache': TRACKING_CACHE_VERSION, 'code': tracking_code_version(), 'plate': pid,
+            'frames': [Path(frame.path).name for frame in frames],
+            'seeds': sorted((int(s['id']), r(s['cx']), r(s['cy']), s.get('roi_id'), s['id'] in included)
+                            for s in seeds),
+            'onsets': sorted((int(sid), o.frame_reported, r(o.t_confirmed_h), bool(o.germinated))
+                             for sid, o in onsets.items()),
+            'measurements': sorted((int(sid), [(m.frame_idx, r(m.area_px), bool(m.excluded)) for m in rows])
+                                   for sid, rows in measurements.items()),
+            'scale': r(scale), 'segmentation': segmentation,
+            'drift': None if drift is None else (drift.reference_idx, bool(drift.enabled), list(drift.frame_status),
+                                                 [np.round(w, 4).tolist() for w in drift.warps])})
+        return seeds, onsets, measurements, scale, segmentation, key
+
+    def _cache_path(self, pid):
+        folder = self.app._analysis_dir()
+        if folder is None:
+            return None
+        return folder / TRACKING_CACHE_FOLDER / f'{"shoot" if self.is_shoot else "root"}_{pid}.pkl.gz'
+
+    def _cache_result(self, pid, result, key):
+        """Write a plate's tracking result to disk at once, in the background: a few seconds instead of the
+        minutes the charts take, so a crash before the next save costs no re-tracking."""
+        path = self._cache_path(pid)
+        if path is None:
+            return
+
+        def write():
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                partial = path.with_suffix('.partial')
+                with gzip.open(partial, 'wb', compresslevel=3) as file:
+                    pickle.dump({'key': key, 'result': result}, file, protocol=pickle.HIGHEST_PROTOCOL)
+                partial.replace(path)
+            except Exception as error:      # the cache only saves time; tracking and saving go on without it
+                print(f'[Tracking cache] {path.name}: {error}')
+
+        threading.Thread(target=write, daemon=True).start()
+
+    def load_cached(self):
+        """On opening an experiment: take each plate's cached tracking result whose inputs all still match,
+        so plates tracked before need no re-tracking. Anything changed since is tracked again as usual."""
+        if not self.app.experiment:
+            return
+        loaded = []
+        for pid in sorted(self.app.experiment.plates):
+            path = self._cache_path(pid)
+            if pid in self.results or path is None or not path.is_file():
+                continue
+            try:
+                frames = self.app._frames_in_range(pid, self.ranges, keep=True)
+                assigned = self._assign_seeds(self.seeds(pid), self.get_groups(pid))
+                if not frames or not assigned:
+                    continue
+                *_, key = self._tracking_inputs(pid, frames, assigned, self.app._analysis_drift(pid))
+                with gzip.open(path, 'rb') as file:
+                    cached = pickle.load(file)
+            except Exception as error:
+                print(f'[Tracking cache] {path.name} not used: {error}')
+                continue
+            if cached.get('key') == key:
+                self.results[pid] = cached['result']
+                loaded.append(pid)
+        if loaded:
+            self._data_changed()
+            # Saved already, unless the Analyzer stopped between tracking and saving: then closing asks.
+            self.unsaved = not set(loaded) <= self._saved_plates()
+            self.update_state()
+            self.refresh_progress()
+            self.render()
+            self.status.set(f'Tracking results restored for plate{"s" if len(loaded) > 1 else ""} '
+                            f'{", ".join(loaded)}.')
+
+    def _saved_plates(self):
+        """The plates in this assay's newest save."""
+        slug = next((key for key, name in ASSAYS.items() if name == self.name), None)
+        saves = stamped_saves(self.app._analysis_dir() / ASSAY_FOLDERS[slug]) if slug else []
+        try:
+            settings = json.loads(saved_file(saves[0], 'settings.json').read_text(encoding='utf-8-sig'))
+            return set(settings.get('processed_plates', []))
+        except (IndexError, OSError, ValueError, AttributeError):
+            return set()
 
     def _measurement_values(self, row, components):
         values = {metric: getattr(row, metric) for metric in self.metrics}
@@ -4991,6 +5132,8 @@ class SpiroApp(SpiroBase):
             for key, system in self.systems.items():
                 system.restore(settings.get(key), plates)
                 system.switch()
+                # After the rest of the session (germination, drift) is restored: the cache key depends on it.
+                self.after_idle(system.load_cached)
 
     def _restore_germination_results(self, saved):
         super()._restore_germination_results(saved)
@@ -5065,6 +5208,12 @@ class SpiroApp(SpiroBase):
             inner(stage, *report)
 
         def report(done, total):
+            # Called from the saving thread between steps. While tracking runs, saving waits here, so tracking
+            # gets the whole computer and the save carries on where it stopped once tracking is done.
+            if self._tracking_running():
+                self.after(0, info.paused)
+                while self._tracking_running() and not self._closing:
+                    time.sleep(0.5)
             self.after(0, info.update, done, total)
 
         def finish(error, name=''):
@@ -5092,6 +5241,9 @@ class SpiroApp(SpiroBase):
                 self.after(0, finish, None, out.name)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _tracking_running(self):
+        return self._system_job is not None or self._track_job is not None
 
     def _export_all(self):
         if not self.experiment or self._track_job is not None:
