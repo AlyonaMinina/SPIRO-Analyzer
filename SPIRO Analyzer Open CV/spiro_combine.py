@@ -52,8 +52,10 @@ def latest_session(experiment):
 SINCE_GERMINATION = 'since_germination'
 SINCE_FRAME = 'since_selected_frame'
 NORMALIZATIONS = {SINCE_GERMINATION: 'Germination', SINCE_FRAME: 'Selected frame'}
-# The same references as the root and shoot tabs name them, and their folders in a save.
+# The same references as the root and shoot tabs name them.
 TIME_REFERENCES = {SINCE_GERMINATION: GERMINATION, SINCE_FRAME: SELECTED_FRAME}
+# Each reference's folder in a root or shoot save. Saves made before December 2026 used the tab's name for it.
+TIME_FOLDERS = {SINCE_GERMINATION: 'Normalized to the germination time', SINCE_FRAME: 'Normalized to the selected frame'}
 _STAMP = re.compile(r'(?:^| )(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})(?:_(?P<us>\d+))?'
                     r'(?: \((?P<coverage>plates? [\d, -]+ out of \d+ plates?)\))?$')
 
@@ -186,10 +188,12 @@ def load_source(save, assay):
         return Source(save, name, seeds, settings=settings)
     slug = 'root' if assay == 'root' else 'shoot'
     measurements = {}
-    for normalization, folder in TIME_REFERENCES.items():
+    for normalization, folder in TIME_FOLDERS.items():
         file = f'{slug}_measurements_{normalization}.csv'
-        # Saves keep each time reference in its own folder; older saves have the files side by side.
-        path = next((path for path in (save / folder / file, save / file) if path.exists()), None)
+        # Saves keep each time reference in its own folder, named by the tab's label before December 2026;
+        # older saves still have the files side by side.
+        path = next((path for path in (save / folder / file, save / TIME_REFERENCES[normalization] / file,
+                                       save / file) if path.exists()), None)
         if path is not None:
             # Older saves name the column group.
             table = pd.read_csv(path).rename(columns={'group_name': 'group'})

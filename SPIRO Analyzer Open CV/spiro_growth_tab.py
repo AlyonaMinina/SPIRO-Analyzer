@@ -16,7 +16,7 @@ from spiro_base import (BAR_CHART_VIEW, BG, CURVE_CHART_VIEW, FG, PANEL, PLATE_V
                         RoundedButton, SAMPLE_LIST_VIEW, ScopeChooser, UI_FONT, UI_FONT_SM, YELLOW,
                         _preview_geometry, _preview_zoom, piltk, plate_labels, playback_delay, rounded_piltk)
 from spiro_charts import condition_panels, endpoint_figure, file_name, white_chart_exports
-from spiro_combine import PARAMETERS
+from spiro_combine import PARAMETERS, TIME_FOLDERS
 from spiro_drift import night_grayscale_bgr
 from spiro_growth import (GROWTH_SEGMENTATION_DEFAULTS, ROOT_SEGMENTATION_DEFAULTS, SHOOT_COLOUR_METRICS,
                           _foreground, _length_in_cm, night_gap_fills, traced_root_pixels, track_growth)
@@ -1272,6 +1272,8 @@ class SystemAssay(GrowthCache):
             messagebox.showinfo('Seedling anchors', 'Draw groups around the seedlings, including where the roots '
                                 'meet the shoots, or start the frame range at a clearer image.', parent=app)
             return
+        if not app._groups_look_right(pid, groups, assigned):
+            return
         if self.app.growth_normalization_default is None:
             self.app.growth_normalization_default = self._time_settings(pid)
         seeds, onsets, measurements, scale, segmentation, key = self._tracking_inputs(pid, frames, assigned, drift)
@@ -1548,8 +1550,8 @@ class SystemAssay(GrowthCache):
 
     @white_chart_exports()
     def _write_aligned_results(self, out, slug, mode, suffix, records, tick=None):
-        """Write one time reference's CSVs and charts into its own folder of the save, named after mode."""
-        out = out / mode
+        """Write one time reference's CSVs and charts into its own folder of the save (see TIME_FOLDERS)."""
+        out = out / TIME_FOLDERS[suffix]
         out.mkdir(exist_ok=True)
         groups = {r['group'] for r in records}
         total_cohorts = {}
@@ -1560,14 +1562,17 @@ class SystemAssay(GrowthCache):
         for metric, label in self.metrics.items():
             # Totals summed from different root parts are kept apart.
             cohorts = sorted(total_cohorts.items()) if metric == self.total_metric else [('', records)]
+            # Charts go in a folder per measurement, named as the views are: Curve chart for all groups, …
+            charts = out / file_name(metric_name(label))
+            charts.mkdir(exist_ok=True)
             for index, (scope, cohort) in enumerate(cohorts, 1):
-                name = metric_name(label) + (f' (selection {index})' if len(cohorts) > 1 else '')
+                selection = f' (selection {index})' if len(cohorts) > 1 else ''
                 # Group means and statistics include filled nights (when filling is on); seedling charts
                 # draw them dashed beside the measured values. With conditions, each gets its own panel.
                 chart = _by_condition(lambda part: assay_chart(
                     assay_tracks(part, metric, night_fills=True), label, mode, groups=groups, scope=scope,
                     metric=metric, nights=_colour_nights(part, metric, mode)), cohort)
-                chart.savefig(out/f'{file_name(name)} for all groups.png')
+                chart.savefig(charts/f'{CURVE_CHART_VIEW} for all groups{selection}.png')
                 for group in sorted({r['group'] for r in cohort}):
                     chart = _by_condition(lambda part: assay_chart(
                         assay_tracks(part, metric), label, mode, groups=groups, scope=scope, metric=metric,
@@ -1575,7 +1580,7 @@ class SystemAssay(GrowthCache):
                         group=group, mean=assay_tracks(part, metric, night_fills=True),
                         nights=_colour_nights(part, metric, mode)),
                         [r for r in cohort if r['group'] == group])
-                    chart.savefig(out/f'{file_name(name)} for group {file_name(group)}.png')
+                    chart.savefig(charts/f'{CURVE_CHART_VIEW} for group {file_name(group)}{selection}.png')
                 # Groups are compared within each condition.
                 endpoints = []
                 for condition, part in _condition_parts(cohort):
@@ -1589,7 +1594,7 @@ class SystemAssay(GrowthCache):
                     chart = _by_condition(lambda rows: endpoint_figure(
                         rows, metric, 'hours_from_reference', self.metrics, f'Hours {mode.lower()}', sorted(groups),
                         scope=scope), endpoints, share_x=False)
-                    chart.savefig(out/f'{file_name(name)} at 24-hour intervals.png')
+                    chart.savefig(charts/f'{BAR_CHART_VIEW} for all groups{selection}.png')
             if tick is not None:
                 tick()
         if LATERAL_ROOT_COUNT in self.metrics:

@@ -19,7 +19,7 @@ from matplotlib.lines import Line2D
 from PIL import Image, ImageDraw, ImageFont
 
 from spiro_assays_v2 import SELECTED_FRAME, metric_name, night_spans, shade_nights
-from spiro_base import BG, FG, GREEN, UI_FONT, playback_delay, rounded_piltk
+from spiro_base import BG, FG, GREEN, UI_FONT, playback_delay, plate_labels, rounded_piltk
 from spiro_charts import (CHART_BG, CHART_EDGE, CHART_LEGEND, COLORS, LATERAL_ROOT_COUNT, _chart_foreground, _figure,
                           file_name, germination_curves, group_colors, value_text)
 from spiro_combine import ASSAY_FOLDERS, stamped_saves
@@ -872,14 +872,14 @@ class LivePanel(ttk.Frame):
 
     # ── export ────────────────────────────────────────────────────────
     def _file_name(self, plate):
-        """'plate1 germination live chart', 'plate1 root live chart Total root length group Col-0', …"""
-        name = f'{plate.pid} {self.host.assay} live chart'
-        if self.host.metrics:
-            name += f' {metric_name(self.host.metrics[plate.metric])}'
-        if plate.group != ALL_GROUPS:
-            name += f' group {plate.group}'
-            if not plate.cropped:
-                name += ' whole plate'
+        """Named as the view and the saved charts are: 'Live chart for all groups on Plate 1 - Germination',
+        'Live chart for group Col-0 on Plate 1 - Total root length', …"""
+        where = dict(plate_labels(self.app.experiment.plates)).get(plate.pid, plate.pid)
+        name = f'{LIVE_CHART_VIEW} for ' + ('all groups' if plate.group == ALL_GROUPS else f'group {plate.group}')
+        name += f' on {where}'
+        if plate.group != ALL_GROUPS and not plate.cropped:
+            name += ' (whole plate)'
+        name += ' - ' + (metric_name(self.host.metrics[plate.metric]) if self.host.metrics else 'Germination')
         return file_name(name)
 
     def export(self):

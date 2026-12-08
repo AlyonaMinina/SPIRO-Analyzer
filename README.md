@@ -300,7 +300,7 @@ For roots and shoots, choose the time reference the experiments were saved with.
 <summary> Where the results are saved </summary>
 
 Everything is saved inside the experiment folder, in a folder called Analysis:
-- Germination, Root system and Shoot system: one folder per save, named with the date and time and the plates it holds. Results are saved after every tracking run, with "Save results", and when you move on to another plate after changing the previous one. A save that only adds to the newest earlier save (same settings, same results for the plates already saved) replaces it, so analysing plate after plate gives one complete save. Any other save gets a new folder, so earlier results are kept.
+- Germination, Root system and Shoot system: one folder per save, named with the date and time and the plates it holds. Results are saved after every tracking run, with "Save results", and when you move on to another plate after changing the previous one. A save that only adds to the newest earlier save (same settings, same results for the plates already saved) replaces it, so analysing plate after plate gives one complete save. Any other save gets a new folder, so earlier results are kept. Root and shoot saves hold a folder for each time reference used: "Normalized to the selected frame" and "Normalized to the germination time".
 - Time-lapse stacks: the drift-corrected TIFF stacks, GIFs or MP4 videos.
 - Working session: lets SPIRO Analyzer reopen the experiment where you left it.
 - .tracking cache: each tracked plate, so a closed or crashed session needs no re-tracking. It is used only while the images, groups, settings and program version are unchanged, and can be deleted to save space.

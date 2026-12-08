@@ -20,10 +20,12 @@ GROWTH_LIVE = (
 
 GROWTH_SAVED = (
     'Saved files',
-    'Each save holds a folder for the chosen time reference, Since selected frame or Since germination. '
+    'Each save holds a folder for the chosen time reference: Normalized to the selected frame or Normalized to '
+    'the germination time. '
     'If plates use different references, every plate is saved under each of them. Each folder '
-    'has the per-seedling measurements, curve and bar chart statistics as CSV files, and PNG charts for every '
-    'measurement: all groups, each group’s individual seedlings across plates, and bars at 24-hour intervals. '
+    'has the per-seedling measurements and the curve and bar chart statistics as CSV files, and a folder of '
+    'PNG charts for each measurement: Curve chart for all groups, Curve chart for group … (each seedling of the '
+    'group, across plates), and Bar chart for all groups (at 24-hour intervals). '
     'Group names are the names given to the test groups. Session parameters holds the session, the settings '
     'and the optional masks.',
 )

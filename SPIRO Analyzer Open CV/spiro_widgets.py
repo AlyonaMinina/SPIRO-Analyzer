@@ -7,7 +7,7 @@ from spiro_base import (BG, FG, GREEN, GradientBar, PANEL, ROI_OUTLINE, RoundedB
                         UI_FONT_SM, YELLOW, respell, tidy_label)
 from spiro_growth import LOCAL_MEDIAN, ROLLING_BALL
 from spiro_style import HINT
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 
 def _sensitivity_text(value):
@@ -371,31 +371,80 @@ class GroupEditor:
             self.redraw()
 
     def highlight(self, to_canvas, pad, size):
-        """Mark the group selected in the list, or being dragged, on the plate preview: a bolder outline
-        and its name, so it is clear which group a resize or rename changes."""
+        """Mark the group selected in the list, or being dragged, on the plate preview: a darker, bolder frame
+        and its name, so it is clear which group a resize or rename changes. Pointing at any group shows its
+        name too (see _hover)."""
+        canvas = self.canvas()
+        if not getattr(canvas, '_group_hover_bound', False):
+            canvas.bind('<Motion>', self._hover, add='+')
+            canvas.bind('<Leave>', lambda _event: canvas.delete('group_hover'), add='+')
+            canvas._group_hover_bound = True
+        bounds = (pad[0], pad[1], min(pad[0] + size[0], canvas.winfo_width()),
+                  min(pad[1] + size[1], canvas.winfo_height()))
+        canvas._group_bounds = bounds
         chosen = self.list.selection() if self.active() else ()
         dragged = self.drag[0] if self.drag is not None else None
         target = str(dragged['id']) if dragged else (chosen[0] if chosen else None)
-        roi = next((r for r in self.get_rois() if str(r['id']) == target), None)
-        if roi is None:
-            return
-        canvas = self.canvas()
-        x, y, w, h = roi['rect']
-        (x0, y0), (x1, y1) = to_canvas(x, y), to_canvas(x + w, y + h)
-        x0, y0 = max(pad[0], x0), max(pad[1], y0)
-        x1, y1 = min(pad[0] + size[0], x1), min(pad[1] + size[1], y1)
-        if x1 <= x0 or y1 <= y0:
-            return
-        canvas.create_rectangle(x0, y0, x1, y1, outline=ROI_OUTLINE, width=3, tags='group_highlight')
+        for roi in self.get_rois():
+            x, y, w, h = roi['rect']
+            (x0, y0), (x1, y1) = to_canvas(x, y), to_canvas(x + w, y + h)
+            x0, y0, x1, y1 = max(bounds[0], x0), max(bounds[1], y0), min(bounds[2], x1), min(bounds[3], y1)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            # An invisible copy of the outline that the pointer is checked against; it goes with the preview.
+            canvas.create_rectangle(x0, y0, x1, y1, outline='', fill='', state='disabled',
+                                    tags=('group_highlight', 'group_area', f'group_area:{roi["id"]}'))
+            if str(roi['id']) == target:
+                # A dark band under the white outline: bolder, and visible on light agar and dark background.
+                canvas.create_rectangle(x0, y0, x1, y1, outline='#000000', width=6, tags='group_highlight')
+                canvas.create_rectangle(x0, y0, x1, y1, outline=ROI_OUTLINE, width=2, tags='group_highlight')
+                self._name_label(canvas, roi, (x0, y0, x1, y1), bounds, 'group_highlight')
+
+    def _name_label(self, canvas, roi, box, bounds, tags):
+        """The group's name just above its top-left corner, outside the group and clear of its seeds; below
+        the group where the preview has no room above, and inside its bottom edge where neither fits."""
         name = roi['name'] + (f' · {roi["condition"]}' if self.app.separate_conditions.get()
                               and roi.get('condition') else '')
-        # At the bottom, away from the seeds along the top of a group.
-        label = canvas.create_text(x0 + 8, y1 - 6, anchor='sw', text=name, fill='#ffffff', font=UI_FONT_SM,
-                                   tags='group_highlight')
-        left, top, right, bottom = canvas.bbox(label)
-        backing = canvas.create_rectangle(left - 4, top - 2, right + 4, bottom + 2, fill='#1b1b1b',
-                                          outline=ROI_OUTLINE, tags='group_highlight')
+        x0, y0, x1, y1 = box
+        left, top, right, bottom = bounds
+        label = canvas.create_text(0, 0, anchor='nw', text=name, fill='#ffffff', font=UI_FONT_SM, tags=tags)
+        lx0, ly0, lx1, ly1 = canvas.bbox(label)
+        width, height = lx1 - lx0 + 8, ly1 - ly0 + 4
+        if y0 - height - 3 >= top:
+            ty = y0 - height - 3
+        elif y1 + height + 3 <= bottom:
+            ty = y1 + 3
+        else:
+            ty = y1 - height - 4
+        tx = max(left + 2, min(x0, right - width - 2))
+        canvas.coords(label, tx + 4, ty + 2)
+        backing = canvas.create_rectangle(tx, ty, tx + width, ty + height, fill='#1b1b1b', outline=ROI_OUTLINE,
+                                          tags=tags)
         canvas.tag_lower(backing, label)
+
+    def _hover(self, event):
+        """Name the group under the pointer; the selected group is named already."""
+        canvas = event.widget
+        canvas.delete('group_hover')
+        if self.drag is not None:
+            return
+        best = None
+        for item in canvas.find_withtag('group_area'):
+            x0, y0, x1, y1 = canvas.coords(item)
+            if x0 <= event.x <= x1 and y0 <= event.y <= y1:
+                # Where groups overlap, the one the pointer is deepest inside, as for seedlings.
+                depth = min(event.x - x0, x1 - event.x, event.y - y0, y1 - event.y)
+                if best is None or depth > best[0]:
+                    best = depth, item, (x0, y0, x1, y1)
+        if best is None:
+            return
+        roi_id = next(tag.split(':', 1)[1] for tag in canvas.gettags(best[1]) if tag.startswith('group_area:'))
+        chosen = self.list.selection() if self.active() else ()
+        roi = next((r for r in self.get_rois() if str(r['id']) == roi_id), None)
+        if roi is None or (chosen and chosen[0] == roi_id):
+            return
+        self._name_label(canvas, roi, best[2], getattr(canvas, '_group_bounds', best[2]),
+                         ('group_hover', 'group_highlight'))
 
     def update_state(self):
         locked = self.app.inputs_locked()
@@ -554,6 +603,16 @@ class GroupEditor:
         what = ((f'Group renamed to “{text}”.' if field == 'name' else f'Condition set to “{text}”.')
                 if text else 'Condition cleared.')
         self.labels_changed(what)
+        # A name taken twice on one plate is usually a slip, and its seedlings would be pooled silently.
+        for same in self.app._same_name_groups(rois):
+            if roi in same:
+                messagebox.showwarning(
+                    'Same name twice', f'Another group on this plate is also called “{roi["name"]}”'
+                    + (f' with condition “{roi["condition"]}”' if self.app.separate_conditions.get()
+                       and roi.get('condition') else '')
+                    + '. Their seedlings are pooled into one group in every chart and saved file.\n\n'
+                    'If they are different groups, double-click one of the names to rename it.',
+                    parent=self.app)
 
     def begin(self, point, scale):
         self.drag = None

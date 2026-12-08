@@ -426,6 +426,8 @@ class GerminationBase:
             messagebox.showwarning('Tracking settings',
                                    'Set consecutive frames to 2–15 and the perimeter multiplier to 1.05–2.00.')
             return
+        if not self._groups_look_right(pid, self.plate_rois.get(pid, []), seeds):
+            return
         drift = self._analysis_drift(pid)
         reference = self.experiment.plates[pid].frames[drift.reference_idx] if drift else frames[0]
         job = self._track_job = object()
@@ -704,7 +706,7 @@ class GerminationBase:
             figure = self._germination_chart(seeds_by_plate, rois, germination, measurements, conditions, group=group)
             if figure is not None:
                 name = 'all groups' if group is None else f'group {file_name(group)}'
-                figure.savefig(out / f'Germination for {name}.png')
+                figure.savefig(out / f'{CURVE_CHART_VIEW} for {name}.png')
             tick()
 
         # 5. Session JSON, beside the settings and debug files

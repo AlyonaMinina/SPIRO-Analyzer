@@ -8,7 +8,7 @@ import tkinter as tk
 from PIL import Image
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from spiro_base import (BG, FG, GREEN, GradientBar, PlateSelector, ROI_PALETTE, SPIRO_G, UI_FONT, UI_FONT_SM,
-                        apply_spiro_theme, ask_label, crisp_text, respell, rounded_piltk)
+                        apply_spiro_theme, ask_label, crisp_text, plate_labels, respell, rounded_piltk)
 from spiro_data import DisplayCache, load_experiment
 from spiro_germination_tab import GerminationBase
 from spiro_preparation_tab import PreparationBase
@@ -385,3 +385,36 @@ class SpiroBase(PreparationBase, GerminationBase, StorageBase, tk.Tk):
             return min(point[0] - x, x + w - point[0], point[1] - y, y + h - point[1])
         hits = [r for r in rois if cls._roi_contains(r, point)]
         return max(hits, key=lambda r: (depth(r), r['id'] == preferred), default=None)
+
+    def _same_name_groups(self, rois):
+        """Groups of one plate that charts and saved files would pool: the same name (and condition, when
+        conditions are shown), however capitalised. Each entry lists the groups sharing a name."""
+        conditions = self.separate_conditions.get()
+        named = {}
+        for roi in rois:
+            key = (roi['name'].strip().casefold(),
+                   str(roi.get('condition') or '').strip().casefold() if conditions else '')
+            named.setdefault(key, []).append(roi)
+        return [same for same in named.values() if len(same) > 1]
+
+    def _group_problems(self, rois, seeds):
+        """What would make a plate's results misleading, in words for the user: groups sharing a name, whose
+        seedlings are pooled into one, and groups with no seedlings, which no chart or file shows."""
+        problems = [f'{len(same)} groups are named “{same[0]["name"]}”, so their seedlings are pooled into one '
+                    'group. Double-click the name of the group that differs to rename it.'
+                    for same in self._same_name_groups(rois)]
+        counted = {seed.get('roi_id') for seed in seeds}
+        problems += [f'“{roi["name"]}” has no seedlings: no seed lies inside its rectangle (where rectangles '
+                     'overlap, a seed belongs to the one it lies deeper inside). Drag its edges over its seeds, '
+                     'or remove the group.' for roi in rois if roi['id'] not in counted]
+        return problems
+
+    def _groups_look_right(self, pid, rois, seeds):
+        """Before tracking: True when the groups look right, or the user chooses to track anyway."""
+        problems = self._group_problems(rois, seeds)
+        if not problems:
+            return True
+        plate = dict(plate_labels(self.experiment.plates)).get(pid, pid)
+        return messagebox.askyesno(
+            'Check the groups', f'{plate}:\n\n' + '\n\n'.join(f'• {problem}' for problem in problems)
+            + '\n\nTrack anyway?', icon='warning', default='no', parent=self)
