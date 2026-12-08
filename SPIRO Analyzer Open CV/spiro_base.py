@@ -658,7 +658,11 @@ ROI_OUTLINE = '#ffffff'
 ROI_PALETTE = ['#e74c3c','#3498db','#2ecc71','#f39c12',
                '#9b59b6','#1abc9c','#e67e22','#34495e',
                '#e91e63','#00bcd4']
-SEED_TABLE_VIEW = 'Seed table'
+# Names of the view menu entries, shared by the three assays.
+PLATE_VIEW = 'Plate view'
+SAMPLE_LIST_VIEW = 'Sample list'
+CURVE_CHART_VIEW = 'Curve chart'
+BAR_CHART_VIEW = 'Bar chart'
 LIVE_CHART_SUFFIXES = ('.gif', '.mp4')
 
 
@@ -1472,7 +1476,7 @@ class SpiroBase(tk.Tk):
         pids=sorted(self.experiment.plates.keys()) if self.experiment else sorted(self.plate_seeds.keys())
         self._seed_plate_combo.set_plates(pids)
 
-        self._germ_view.set('Plate preview')
+        self._germ_view.set(PLATE_VIEW)
         self._seed_idx = day0.frame_idx
 
         self._seed_slider.configure(from_=0, to=max(0, len(frames)-1))
@@ -1544,7 +1548,7 @@ class SpiroBase(tk.Tk):
         self._seed_finfo.set(
             f'Frame {idx + 1}/{len(frames)}  '
             f'{f.datetime:%Y-%m-%d %H:%M}  [{f.mode}]  ·  {f.elapsed_h:.1f} h')
-        if self._germ_view.get() != 'Plate preview':
+        if self._germ_view.get() != PLATE_VIEW:
             self._germ_chart_cursor()
             return
         drift = self._analysis_drift(pid)
@@ -1953,7 +1957,7 @@ class SpiroBase(tk.Tk):
 
     def _clear_germ_charts(self):
         self._germ_chart_cache.clear()
-        if self._germ_view.get() != 'Plate preview':
+        if self._germ_view.get() != PLATE_VIEW:
             self._draw_germ_chart()
 
     @staticmethod
@@ -1987,7 +1991,7 @@ class SpiroBase(tk.Tk):
                              for (x0, y0, x1, y1), limits in panels]
 
     def _germ_view_changed(self):
-        preview = self._germ_view.get() == 'Plate preview'
+        preview = self._germ_view.get() == PLATE_VIEW
         self._seed_interior_btn.configure(state='normal' if preview else 'disabled')
         if preview:
             if not self._seed_image_controls.winfo_manager():
@@ -1998,7 +2002,7 @@ class SpiroBase(tk.Tk):
             self._seed_image_controls.pack_forget()
             self._seed_playing = False
             self._seed_play_btn.configure(text='▶')
-            if self._germ_view.get() == SEED_TABLE_VIEW:
+            if self._germ_view.get() == SAMPLE_LIST_VIEW:
                 tk.Misc.tkraise(self._germ_table)
                 self._seed_preview_hint.set('Double-click a seed to open its germination frame')
                 self._refresh_germ_table()
@@ -2010,9 +2014,9 @@ class SpiroBase(tk.Tk):
 
     def _draw_germ_chart(self):
         view = self._germ_view.get()
-        if view in ('Plate preview', SEED_TABLE_VIEW):
+        if view in (PLATE_VIEW, SAMPLE_LIST_VIEW):
             return
-        pid = self._seed_plate_var.get() if view == 'Plate chart' else None
+        pid = None
         if pid not in self._germ_chart_cache:
             figure = self._germination_chart(self.plate_seeds, self.plate_rois, self.plate_germ, self.plate_meas,
                                              self.separate_conditions.get(), plate_id=pid)
@@ -2074,7 +2078,7 @@ class SpiroBase(tk.Tk):
             frames=self.experiment.plates[pid].frames
             self._seed_idx=min(g.frame_reported,len(frames)-1)
             self._seed_slider.set(self._seed_idx)
-            self._germ_view.set('Plate preview')
+            self._germ_view.set(PLATE_VIEW)
 
     # ══════════════════════════════════════════════════════════════════
     # ASSAY EXPORTS
@@ -2737,7 +2741,7 @@ class SpiroBase(tk.Tk):
         return (ix, iy) if left <= ix < right and top <= iy < bottom else None
 
     def _seed_toggle_interior(self):
-        if self._germ_view.get() != 'Plate preview':
+        if self._germ_view.get() != PLATE_VIEW:
             return
         self._seed_zoom = 1.0
         self._seed_pan = (0.0, 0.0)

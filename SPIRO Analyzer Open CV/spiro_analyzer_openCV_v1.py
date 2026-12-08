@@ -22,7 +22,7 @@ import pandas as pd
 from spiro_assays_v2 import (GERMINATION, LATERAL_ROOT_COUNT, ROOT_LAYERS, ROOT_METRICS, ROOT_TOTAL_COMPONENTS,
                             SELECTED_FRAME, SHOOT_LAYERS, SHOOT_METRICS, assay_chart, assay_crossing_estimates, assay_endpoints,
                             assay_night_fills, assay_statistics, assay_tracks, load_growth_normalization, metric_name,
-                            night_spans, selected_system_total, track_identities)
+                            night_spans, selected_system_total)
 from spiro_growth import SHOOT_COLOUR_METRICS, night_gap_fills
 from spiro_charts import condition_panels, endpoint_figure, file_name, white_chart_exports
 from spiro_combine import (ASSAY_FOLDERS, ASSAYS, NORMALIZATIONS, PARAMETERS, RECIPE_FORMAT, SESSION_FOLDER, SETTINGS_FORMAT,
@@ -41,7 +41,7 @@ from PIL import Image, ImageFilter
 from spiro_growth import (GROWTH_SEGMENTATION_DEFAULTS, LOCAL_MEDIAN, ROLLING_BALL, ROOT_SEGMENTATION_DEFAULTS,
                           GrowthMeasurement, GrowthOverlay, _foreground, _length_in_cm, traced_root_pixels, track_growth)
 from spiro_growth_debug import growth_debug_steps, write_growth_debug
-from spiro_base import (ACCENT, BG, FG, GREEN, PANEL, ROI_OUTLINE, SEED_TABLE_VIEW, SELECTED, UI_FONT, GradientBar, UI_FONT_BOLD,
+from spiro_base import (ACCENT, BG, FG, GREEN, PANEL, ROI_OUTLINE, PLATE_VIEW, SAMPLE_LIST_VIEW, CURVE_CHART_VIEW, BAR_CHART_VIEW, SELECTED, UI_FONT, GradientBar, UI_FONT_BOLD,
                        UI_FONT_SM, YELLOW, RoundedButton, SpiroBase,
                        _preview_geometry, _preview_zoom, cv2pil, piltk, playback_delay, rounded_piltk,
                        ask_label, respell, tidy_label, unique_labels)
@@ -1004,8 +1004,8 @@ class SystemAssay:
         self.interior = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.playback, text='Plate interior only', variable=self.interior,
                         command=self.reset_zoom).pack(side='left', padx=5)
-        self.view = tk.StringVar(value='Plate preview')
-        views = ('Plate preview', 'Measurements', 'Plate chart', 'All groups', '24 h bar chart', LIVE_CHART_VIEW)
+        self.view = tk.StringVar(value=PLATE_VIEW)
+        views = (PLATE_VIEW, SAMPLE_LIST_VIEW, CURVE_CHART_VIEW, BAR_CHART_VIEW, LIVE_CHART_VIEW)
         self.view_combo = ttk.Combobox(bar, textvariable=self.view, width=18, state='readonly',
                                        values=views, font=UI_FONT)
         self.view_combo.pack(side='left', padx=6)
@@ -1244,8 +1244,8 @@ class SystemAssay:
         background, so quick edits stay quick and moving on keeps the saved files up to date."""
         if getattr(self, 'unsaved', False) and not self.app.inputs_locked():
             self.export()
-        if self.view.get() != 'Plate preview':
-            self.view.set('Plate preview')
+        if self.view.get() != PLATE_VIEW:
+            self.view.set(PLATE_VIEW)
             self.view_changed()
         self.switch()
         pid = self.pid
@@ -1381,13 +1381,13 @@ class SystemAssay:
         token = object()
         # The part of the preview image on screen, in preview pixels: only that part is tinted.
         region = None
-        if self.geometry is not None and self.view.get() == 'Plate preview':
+        if self.geometry is not None and self.view.get() == PLATE_VIEW:
             scale, pad, _, (width, height) = self.geometry
             x0, y0 = (pad[0] - self.origin[0]) / scale, (pad[1] - self.origin[1]) / scale
             region = (x0, y0, x0 + width / scale, y0 + height / scale)
         self.trial = dict(token=token, pid=self.pid, frame=frame.frame_idx, mask=None, region=region)
-        if self.view.get() != 'Plate preview':
-            self.view.set('Plate preview')
+        if self.view.get() != PLATE_VIEW:
+            self.view.set(PLATE_VIEW)
             self.view_changed()
         self.segmentation.note.set(f'Applying to frame {frame.frame_idx + 1}…')
         self.status.set(f'Applying the segmentation settings to frame {frame.frame_idx + 1}…')
@@ -1636,7 +1636,7 @@ class SystemAssay:
         return onsets
 
     def edit_groups(self):
-        self.view.set('Plate preview')
+        self.view.set(PLATE_VIEW)
         self.view_changed()
 
     def point(self, event, clamp=False):
@@ -1707,12 +1707,12 @@ class SystemAssay:
             self.live.leave()
         for widget in (self.legend, self.canvas, self.live, self.review_panel):
             widget.pack_forget()
-        if view in ('Plate preview', LIVE_CHART_VIEW):
+        if view in (PLATE_VIEW, LIVE_CHART_VIEW):
             # The frame player and the mask layers drive the live chart too.
             self.legend.pack(anchor='center', pady=4)
-        content = self.review_panel if view == 'Measurements' else self.live if live else self.canvas
+        content = self.review_panel if view == SAMPLE_LIST_VIEW else self.live if live else self.canvas
         content.pack(fill='both', expand=True)
-        if view in ('Plate preview', LIVE_CHART_VIEW):
+        if view in (PLATE_VIEW, LIVE_CHART_VIEW):
             self.metric_combo.pack_forget()
             self.playback.pack(side='left', before=self.view_combo)
             if live:
@@ -1722,7 +1722,7 @@ class SystemAssay:
             self.pause_playback()
             self.playback.pack_forget()
             self.legend.pack_forget()
-            if view == 'Measurements':
+            if view == SAMPLE_LIST_VIEW:
                 self.metric_combo.pack_forget()
                 self.hint.set('')
             else:
@@ -1733,7 +1733,7 @@ class SystemAssay:
     def render(self):
         self.geometry = None
         kind = self.view.get()
-        if kind == 'Measurements':
+        if kind == SAMPLE_LIST_VIEW:
             self.frame_text.set('')
             self._refresh_measurements()
             return
@@ -1747,7 +1747,7 @@ class SystemAssay:
         if kind == LIVE_CHART_VIEW:
             self.live.render()
             return
-        if kind != 'Plate preview':
+        if kind != PLATE_VIEW:
             mode, _ = self._time_settings(self.pid)
             key = (kind, self.pid, self.metric.get(), mode)
             if self._chart is None or self._chart[0] != key:
@@ -1757,30 +1757,23 @@ class SystemAssay:
                 scope = ''
                 if metric == self.total_metric:
                     scope = self._total_scope(self.pid)
-                    if kind != 'Plate chart' and data:
+                    if data:
                         available = {r['total_components'] for r in data}
                         if scope not in available:
                             scope = min(available)
                         data = [r for r in data if r['total_components'] == scope]
-                plate = kind == 'Plate chart'
 
                 def draw(data):
-                    # Seedling charts draw filled nights dashed; group means and statistics include them.
-                    tracks = assay_tracks(data, metric, night_fills=not plate)
-                    if kind == '24 h bar chart':
+                    # Group means and statistics include filled nights.
+                    tracks = assay_tracks(data, metric, night_fills=True)
+                    if kind == BAR_CHART_VIEW:
                         endpoints = assay_endpoints(tracks, metric, sorted(groups))
                         return endpoint_figure(endpoints, metric, 'hours_from_reference', self.metrics,
                                                f'Hours {mode.lower()}', sorted(groups), scope=scope)
-                    nights = _colour_nights([r for r in data if r['plate_id'] == self.pid] if plate else data,
-                                            metric, mode)
-                    return assay_chart(tracks, self.metrics[metric], mode, self.pid if plate else None, groups,
-                                       scope, metric=metric, identities=track_identities(data) if plate else None,
-                                       estimates=assay_crossing_estimates(data, metric) if plate else None,
-                                       fills=assay_night_fills(data, metric) if plate else None,
-                                       nights=nights)
+                    return assay_chart(tracks, self.metrics[metric], mode, None, groups, scope, metric=metric,
+                                       nights=_colour_nights(data, metric, mode))
 
-                chart = _by_condition(draw, [r for r in data if r['plate_id'] == self.pid] if plate else data,
-                                      share_x=kind != '24 h bar chart')
+                chart = _by_condition(draw, data, share_x=kind != BAR_CHART_VIEW)
                 self._chart = key, self.app._raster_chart(chart)
             self.app._draw_chart_canvas(self.canvas, self._chart[1], '')
             return
@@ -1894,7 +1887,7 @@ class SystemAssay:
         self.group_editor.edit.set(True)
         self.status.set('')
         self.saving.finish()
-        self.view.set('Plate preview')
+        self.view.set(PLATE_VIEW)
         self.view_changed()
         self.switch()
 
@@ -1972,7 +1965,7 @@ class SystemAssay:
             self.results.pop(pid, None)
         if not self.is_shoot and self.trial and (plates is None or self.trial['pid'] in plates):
             self.trial = None
-        if self.view.get() == 'Measurements':
+        if self.view.get() == SAMPLE_LIST_VIEW:
             self._refresh_measurements()
         self._data_changed()
         self.refresh_progress()
@@ -2872,12 +2865,12 @@ class CombinedTab:
                      signature=self._signature(), tracks={})
         if assay == 'germination':
             built['statistics'] = germination_statistics(rows, self.order, plates)
-            views = ('All groups', 'Each group by experiment', 'Germination time')
+            views = (CURVE_CHART_VIEW, 'Each group by experiment', 'Germination time')
             built['metrics'] = {}
         else:
             built['metrics'] = growth_metrics(rows, ROOT_METRICS if assay == 'root' else SHOOT_METRICS)
             built['experiment_of'] = dict(zip(rows['plate_id'], rows['experiment']))
-            views = ('All groups', 'Each group by experiment', '24 h bar chart')
+            views = (CURVE_CHART_VIEW, 'Each group by experiment', BAR_CHART_VIEW)
         self.built, self._charts = built, {}
         self.view_combo.configure(values=views)
         if self.view.get() not in views:
@@ -2938,7 +2931,7 @@ class CombinedTab:
         if view == 'Each group by experiment':
             return growth_group_chart(self.tracks(metric), group, label, xlabel, built['experiment_of'],
                                       built['experiments'], metric=metric)
-        if view == '24 h bar chart':
+        if view == BAR_CHART_VIEW:
             return endpoint_chart(self.endpoints(metric), metric, built['metrics'], xlabel, order, built['plates'])
         return growth_chart(self.tracks(metric), label, built['normalization'], order, colors, metric=metric)
 
@@ -3903,8 +3896,8 @@ class SpiroApp(SpiroBase):
         self._seed_interior_btn.pack(side='left', padx=8)
         self._seed_show_label = ttk.Label(bar, text='Show')
         self._seed_show_label.pack(side='left', padx=(8, 4))
-        self._germ_view = tk.StringVar(value='Plate preview')
-        ttk.Combobox(bar, values=('Plate preview', 'Plate chart', 'All groups', LIVE_CHART_VIEW, SEED_TABLE_VIEW),
+        self._germ_view = tk.StringVar(value=PLATE_VIEW)
+        ttk.Combobox(bar, values=(PLATE_VIEW, SAMPLE_LIST_VIEW, CURVE_CHART_VIEW, LIVE_CHART_VIEW),
                      textvariable=self._germ_view, state='readonly', width=14, font=UI_FONT).pack(side='left')
 
         self._germ_mask_bar = ttk.Frame(viewer)
@@ -4015,11 +4008,11 @@ class SpiroApp(SpiroBase):
         self._clear_germ_charts()
         for system in self.systems.values():
             system._data_changed()
-            if system.view.get() == 'Measurements':
+            if system.view.get() == SAMPLE_LIST_VIEW:
                 system._refresh_measurements()
-            elif system.view.get() != 'Plate preview':
+            elif system.view.get() != PLATE_VIEW:
                 system.render()
-        if self._germ_view.get() == SEED_TABLE_VIEW:
+        if self._germ_view.get() == SAMPLE_LIST_VIEW:
             self._refresh_germ_table()
         self._autosave_session()
 
@@ -4058,7 +4051,7 @@ class SpiroApp(SpiroBase):
             super()._seed_rclick(event)
 
     def _germ_preview_editable(self):
-        return (not self.inputs_locked() and self._germ_view.get() == 'Plate preview'
+        return (not self.inputs_locked() and self._germ_view.get() == PLATE_VIEW
                 and getattr(self, '_seed_frame_available', False))
 
     def _germ_to_canvas(self, x, y):
@@ -4105,7 +4098,7 @@ class SpiroApp(SpiroBase):
     def _show_germ_editing(self):
         self._seed_viewer.delete('group_handle')
         self._seed_viewer.delete('group_highlight')
-        if self._germ_view.get() != 'Plate preview':
+        if self._germ_view.get() != PLATE_VIEW:
             return
         if self._germ_preview_editable():
             _, pad, _, size = self._seed_zoom_geometry
@@ -4277,7 +4270,7 @@ class SpiroApp(SpiroBase):
             canvas._chart_hover_bound = True
 
     def _germ_view_changed(self):
-        if self._germ_view.get() == 'Plate preview':
+        if self._germ_view.get() == PLATE_VIEW:
             self._germ_mask_bar.pack(before=self._germ_preview_body, anchor='center', pady=(0, 4))
         else:
             self._germ_mask_bar.pack_forget()
@@ -4294,7 +4287,7 @@ class SpiroApp(SpiroBase):
             return
         self._live.leave()
         super()._germ_view_changed()
-        if self._germ_view.get() not in ('Plate preview', SEED_TABLE_VIEW):
+        if self._germ_view.get() not in (PLATE_VIEW, SAMPLE_LIST_VIEW):
             self._seed_preview_hint.set('Point at a step in the curve to see which seeds germinated there')
 
     def _draw_germ_chart(self):
@@ -4327,8 +4320,8 @@ class SpiroApp(SpiroBase):
     def _seed_plate_chosen(self):
         """The user picked a plate: show its plate preview. A plate without groups is offered the groups of the
         first plate that has some."""
-        if self._germ_view.get() != 'Plate preview':
-            self._germ_view.set('Plate preview')
+        if self._germ_view.get() != PLATE_VIEW:
+            self._germ_view.set(PLATE_VIEW)
         self._seed_switch_plate()
         pid = self._seed_plate_var.get()
         if not pid or self.plate_rois.get(pid) or self.plate_seeds.get(pid) or self.inputs_locked():
@@ -4423,8 +4416,8 @@ class SpiroApp(SpiroBase):
         if not seeds:
             self._germ_segmentation.note.set('Detect seeds on this plate first.')
             return
-        if self._germ_view.get() != 'Plate preview':
-            self._germ_view.set('Plate preview')
+        if self._germ_view.get() != PLATE_VIEW:
+            self._germ_view.set(PLATE_VIEW)
         geometry = getattr(self, '_seed_zoom_geometry', None)
         if geometry is not None and getattr(self, '_seed_frame_available', False):
             # Only the seeds in the zoomed view, for speed.
@@ -5016,7 +5009,7 @@ class SpiroApp(SpiroBase):
         self._exp_start_var.set(f'Started {start:%Y-%m-%d %H:%M:%S}' if start else '')
         self._seed_playing = False
         self._seed_play_btn.configure(text='▶')
-        self._germ_view.set('Plate preview')
+        self._germ_view.set(PLATE_VIEW)
         self._germ_save.finish()
         self._seed_action_status.set('')
         self._seed_plate_combo.set_plates(plates)

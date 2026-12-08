@@ -44,7 +44,7 @@ CONDITIONS = (
 
 GROWTH_BARS = (
     'Growth curves and bar charts',
-    'Plate chart shows individual seedlings. For length, area and colour, All groups shows group means '
+    'For length, area and colour, the Curve chart shows group means '
     'with 95% confidence bands when at least three seedlings contribute. Bars show the group mean ± '
     'standard deviation at 24, 48, 72 hours and subsequent available intervals. '
     'Missing observations are left out. Tukey HSD compares groups within each time point. Groups sharing '
@@ -100,7 +100,7 @@ INFO_TOPICS = {
     'Seed germination': (
         ('Detect and review seeds',
          'Select a plate, draw and name test groups, and trim the time-lapse if needed. Run Detect seeds and '
-         'review their positions and masks in the plate preview. Seeds and seedlings are numbered within each '
+         'review their positions and masks in the Plate view. Seeds and seedlings are numbered within each '
          'group in reading order, rows top to bottom and each row left to right; the numbers follow when seeds '
          'are added or removed. Use Segmentation settings to adjust sensitivity, '
          'exclude moisture halos and smooth seed outlines.'),
@@ -114,7 +114,7 @@ INFO_TOPICS = {
          'The germination table reports the confirmed frame and elapsed hours. The curves show the estimated '
          'percentage germinated over time. Seeds without a detected event contribute through their last usable '
          'frame. The seed measurements CSV includes contour area in cm² and perimeter in cm when calibrated. '
-         'In the Seed table, clear Include to leave a seed out of the curves, T50 and statistics; the saved '
+         'In the Sample list, clear Include to leave a seed out of the curves, T50 and statistics; the saved '
          'per-seed file keeps it, marked excluded.'),
         ('Live chart',
          'Plays the plate beside the germination curve; the frame slider moves both. Seeds are ringed in red '
@@ -137,7 +137,7 @@ INFO_TOPICS = {
          'differences between plates can make p-values too small. The time to 50% of all seeds is listed too, '
          'for studies that use that definition.'),
         ('Troubleshooting',
-         'Change Segmentation settings, then check the result in the plate preview before you track. Reset to '
+         'Change Segmentation settings, then check the result in the Plate view before you track. Reset to '
          'defaults restores them, and Load from saved results… reuses the settings of an earlier run.\n'
          'Seeds are missed or their masks are too small: raise Mask sensitivity towards Fainter tissue. Masks '
          'take in agar, dust or neighbours: lower it towards Stricter.\n'
@@ -152,7 +152,7 @@ INFO_TOPICS = {
          'Seed numbers change after a seed is added or removed or a group is redrawn: seeds are always '
          'numbered in reading order within their group. Results stay with the seed and the tabs show its '
          'current number; save results again to update saved files.\n'
-         'A single seed or frame is wrong: review it in the plate preview and with Save masks for debugging.'),
+         'A single seed or frame is wrong: review it in the Plate view and with Save masks for debugging.'),
         ('Further reading',
          'T50: Coolbear, Francis & Grierson (1984), Journal of Experimental Botany 35, 1609–1617. '
          'https://doi.org/10.1093/jxb/35.11.1609\n'
@@ -204,7 +204,7 @@ INFO_TOPICS = {
          'from the crown rather than down (a leaf or petiole, also at night). Use lateral roots as landmarks for the primary root (Advanced settings, off by default) '
          'keeps the primary trace from running along an established lateral where the two touch. '
          'Thin straight lines that appear across part of one image (camera readout glitches) '
-         'are removed before tracing. Lateral root count is the number of resolved lateral traces on each seedling. The All groups '
+         'are removed before tracing. Lateral root count is the number of resolved lateral traces on each seedling. The Curve chart '
          'count curve sums usable seedling counts, while the bar chart shows mean count per seedling.'),
         ('Fill night gaps',
          'Off by default. When a root length could not be measured in night frames, Fill night gaps between '
@@ -229,7 +229,7 @@ INFO_TOPICS = {
         GROWTH_BARS,
         CONDITIONS,
         ('Review and save results',
-         'Measurements lists the seedlings of the plate with their group, condition and number. Clear Include '
+         'The Sample list shows the seedlings of the plate with their group, condition and number. Clear Include '
          'to leave a seedling out of every measurement, chart and statistic of this tab, for example a plant '
          'that touches the plate edge or another plant. It stays left out until you tick it again. Tracking '
          'saves results for the plates processed so far. Use Save results after editing the time reference or '
@@ -257,10 +257,10 @@ INFO_TOPICS = {
          'for the primary root.\n'
          'A leaf droops onto the upper root: check where the trace starts in those frames. A leaf that tints '
          'the root green can move the start below the true root/shoot border, so the primary is too short '
-         'from then on; if it stays wrong, leave that seedling out in Measurements.\n'
+         'from then on; if it stays wrong, leave that seedling out in the Sample list.\n'
          'A seedling marker sits on a scratch, label or the root instead of where the stem leaves the leaves: '
          'the primary starts in the wrong place. Redraw the group so it leaves the object out, or leave that '
-         'seedling out in Measurements.\n'
+         'seedling out in the Sample list.\n'
          'Short false laterals appear and vanish: raise Keep lateral/adventitious roots seen in, or Laterals '
          'must grow in their first 24 h. Background near the primary tip is counted as laterals: raise No new '
          'laterals near the primary tip. Real laterals are removed (short or slow roots, mutants, laterals '
@@ -273,7 +273,7 @@ INFO_TOPICS = {
          'and compare the results with and without it.\n'
          'Total length should leave out a root category: change Include in total and use Recalculate total '
          'length; no new tracking is needed.\n'
-         'One seedling is measured wrongly throughout: clear its Include in Measurements. Trim the frame range '
+         'One seedling is measured wrongly throughout: clear its Include in the Sample list. Trim the frame range '
          'to leave out frames after the roots reach the plate edge or each other.\n'
          'Curves start at different times: change the time reference. Save masks for debugging shows what was '
          'segmented in each frame.'),
@@ -315,7 +315,7 @@ INFO_TOPICS = {
         GROWTH_BARS,
         CONDITIONS,
         ('Review and save results',
-         'Measurements lists the seedlings of the plate; clear Include to leave a seedling out of every '
+         'The Sample list shows the seedlings of the plate; clear Include to leave a seedling out of every '
          'measurement, chart and statistic of this tab. Results include per-seedling data, group summaries and '
          'the available charts.'),
         ('Troubleshooting',
@@ -325,7 +325,7 @@ INFO_TOPICS = {
          'Shoot outlines are too small or too large overall: change Mask sensitivity.\n'
          'Small specks are added to the area: raise Remove specks smaller than.\n'
          'Area jumps when leaves of neighbouring seedlings touch: trim the frame range, or leave those '
-         'seedlings out in Measurements.\n'
+         'seedlings out in the Sample list.\n'
          'Colour ratios differ between experiments: compare groups within an experiment, as lighting and '
          'camera settings change the values.\n'
          'Curves start at different times: change the time reference. Save masks for debugging shows what was '
