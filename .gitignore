@@ -1,0 +1,8 @@
+# Reference experiment for regression checks: about 1.2 GB of plate images and results, kept locally only.
+SPIRO Analyzer Open CV/Reference test - 2 plates 72 h/
+
+# Python's compiled-code cache, rebuilt on every run.
+__pycache__/
+
+# Developer tools (regression check against the reference test), kept locally only.
+SPIRO Analyzer Open CV/tools/

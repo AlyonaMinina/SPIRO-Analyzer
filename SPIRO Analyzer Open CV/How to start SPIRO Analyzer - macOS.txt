@@ -40,7 +40,7 @@ STEP 3. Start SPIRO Analyzer (every time)
 1. Open Terminal and point it at the folder, as in step 2, points 1-3.
 2. Type this line and press Return:
 
-       python3 spiro_analyzer_openCV_v1.py
+       python3 spiro_analyzer_openCV.py
 
 3. The SPIRO Analyzer window opens after a few seconds.
    Keep Terminal open while you work: closing it closes the program.
@@ -68,7 +68,7 @@ IF SOMETHING GOES WRONG
     This Python cannot show windows. Install Python from python.org
     (step 1), then close Terminal, open it again and repeat steps 2 and 3.
 
-"can't open file ... spiro_analyzer_openCV_v1.py"
+"can't open file ... spiro_analyzer_openCV.py"
     Terminal is not pointing at the SPIRO Analyzer folder. Repeat step 2,
     points 2-3.
 

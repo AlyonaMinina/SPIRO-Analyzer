@@ -5,7 +5,7 @@ import re
 import numpy as np
 from matplotlib.ticker import MaxNLocator
 
-from spiro_charts import (GROWTH_METRICS, LATERAL_ROOT_COUNT, _change_grid, _chart_foreground, _endpoint_hours,
+from spiro_charts import (_WHITE_EXPORT, GROWTH_METRICS, LATERAL_ROOT_COUNT, _change_grid, _chart_foreground, _endpoint_hours,
                           _endpoint_observations, _figure, _group_curve, _group_curve_records, _growth_measurement_excluded,
                           _legend, _seed_series, add_hover, group_colors, tukey_letters, value_text)
 from spiro_growth import SHOOT_GREEN_RED, SHOOT_GREEN_BLUE, SHOOT_COLOUR_METRICS
@@ -92,19 +92,24 @@ def track_identities(records):
     return identities
 
 
-NIGHT_SHADE = dict(color='#8c8c8c', alpha=.16, linewidth=0, zorder=0)
+# Nights are darker than day on the dark chart, and light grey on white exports.
+NIGHT_SHADE = dict(color='#000000', alpha=.35, linewidth=0, zorder=0)
+NIGHT_SHADE_PRINT = dict(color='#8c8c8c', alpha=.16, linewidth=0, zorder=0)
+NIGHT_BIN_H = .25
 
 
 def night_spans(samples):
     """(start, end) hours of the nights, from (hour, 'day' or 'night') samples of one time axis.
 
-    An hour counts as night only when every sample there is a night frame, so plates whose nights do
-    not line up on this axis leave no shading. Each span reaches halfway to the neighbouring day frames.
+    Samples within the same quarter hour count as one moment, so plates imaged seconds apart and
+    seedlings timed from their own germination line up. A moment is night only when every sample there
+    is a night frame: on a since-germination axis, only where all the seedlings shown were in the dark.
+    Each span reaches halfway to the neighbouring day moments.
     """
     modes = {}
     for hour, mode in samples:
         if hour is not None and np.isfinite(hour):
-            modes.setdefault(round(float(hour), 2), set()).add(mode)
+            modes.setdefault(round(float(hour) / NIGHT_BIN_H) * NIGHT_BIN_H, set()).add(mode)
     hours = sorted(modes)
     night = [modes[h] == {'night'} for h in hours]
     spans, start = [], None
@@ -118,8 +123,9 @@ def night_spans(samples):
 
 
 def shade_nights(ax, spans):
+    shade = NIGHT_SHADE_PRINT if _WHITE_EXPORT.get() else NIGHT_SHADE
     for start, end in spans:
-        ax.axvspan(start, end, **NIGHT_SHADE)
+        ax.axvspan(start, end, **shade)
 
 
 def metric_name(label):
@@ -127,14 +133,16 @@ def metric_name(label):
     return re.sub(r' \((?:cm|mm|µm²|cm²|px)\)$', '', label)
 
 
-def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *,
-                metric=None, identities=None, estimates=None, group=None, colors=None, nights=(), fills=None):
-    """Individual seedlings of one plate (plate) or of one group on every plate (group), else group means.
+def assay_chart(tracks, label, normalization, groups=(), scope='', *,
+                metric=None, identities=None, estimates=None, group=None, colors=None, nights=(), fills=None,
+                on='', mean=None):
+    """Individual seedlings of one group (group), else group means.
 
     identities from track_identities() adds seedling and frame hover labels to seedling charts. colors
     (group -> colour) fixes the group colours and keeps groups in the order given, as Combined analysis does.
-    nights (from night_spans) are shaded grey. Seedling charts draw crossing estimates (estimates) and
-    filled night values (fills, from assay_night_fills) dashed.
+    nights (from night_spans) are shaded. Seedling charts draw crossing estimates (estimates) and
+    filled night values (fills, from assay_night_fills) dashed. A group chart given mean (tracks, with
+    filled nights) adds the group mean in bold. on names the plate the chart is limited to.
     """
     estimates = estimates or {}
     fills = fills or {}
@@ -146,31 +154,23 @@ def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *
     chosen = colors
     name = metric_name(label)
     discrete = metric == LATERAL_ROOT_COUNT
-    seedlings = bool(plate) or group is not None
-    if plate:
-        title = f'{plate} · Individual seedlings'
-        colors = group_colors(groups)
-
-        def shown(pid, grp):
-            return pid == plate
-
-        def series(pid, grp):       # the line colour and legend entry
-            return grp
-    elif group is not None:
-        title = f'{name} for {group} · Individual seedlings'
+    seedlings = group is not None
+    where = f' on {on}' if on else ''
+    if seedlings:
+        title = f'{name} for {group}{where} · Individual seedlings'
         colors = group_colors({pid for pid, grp, _ in (*tracks, *estimates, *fills) if grp == group})
 
         def shown(pid, grp):
             return grp == group
 
-        def series(pid, grp):
+        def series(pid, grp):       # the line colour and legend entry: one per plate
             return pid
     elif discrete:
-        title = f'{name} for all groups · Totals among seedlings with usable counts'
+        title = f'{name} for all groups{where} · Totals among seedlings with usable counts'
         label = 'Lateral roots per group'
         colors = chosen or group_colors(groups)
     else:
-        title = f'{name} for all groups · Mean and 95% CI (band for n ≥ 3)'
+        title = f'{name} for all groups{where} · Mean and 95% CI (band for n ≥ 3)'
         colors = chosen or group_colors(groups)
     if scope:
         title += f'\n{scope}'
@@ -182,7 +182,7 @@ def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *
             if not shown(pid, grp):
                 continue
             key = series(pid, grp)
-            who = grp if plate else f'{grp} · {pid}'
+            who = f'{grp} · {pid}'
             measured = np.isfinite(y)
             if identities is not None:
                 number, frames = identities.get((pid, sid), (sid, {}))
@@ -194,7 +194,8 @@ def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *
             for xs, ys in zip(np.split(x, breaks), np.split(y, breaks)):
                 if not np.isfinite(ys[0]):
                     continue
-                ax.plot(xs, ys, color=colors[key], label=key if key not in labeled else None,
+                # On one plate the lines are just the group's seedlings; across plates, each plate is named.
+                ax.plot(xs, ys, color=colors[key], label=None if key in labeled else 'Seedlings' if on else key,
                         marker='.' if len(xs) == 1 else None, linewidth=1.5,
                         drawstyle='steps-post' if discrete else 'default')
                 labeled.add(key)
@@ -229,10 +230,20 @@ def assay_chart(tracks, label, normalization, plate=None, groups=(), scope='', *
                     ax.plot(plot_x, plot_y, '--', color=colors[series(pid, grp)], linewidth=1.5, marker='o',
                             markevery=range(lead, lead + len(xs)), markersize=4, markerfacecolor='none',
                             label=kind if not labeled_kind else None)
-                    add_hover(ax, xs, ys, (f'{grp if plate else f"{grp} · {pid}"} · {hour + 0:.1f} h\n'
+                    add_hover(ax, xs, ys, (f'{grp} · {pid} · {hour + 0:.1f} h\n'
                                            f'{kind} · {label}: {value_text(value)}'
                                            for hour, value in zip(xs, ys)))
                     labeled_kind = True
+        if group is not None and mean:
+            grid = _change_grid(mean, discrete=discrete)
+            count, average, _, _ = _group_curve(mean, group, grid, discrete=discrete)
+            shown = count >= 2      # a mean of one seedling would only hide that seedling's line
+            if shown.any():
+                ax.plot(grid, np.where(shown, average, np.nan), color=_chart_foreground(), linewidth=2.6,
+                        label='Group mean', zorder=3, drawstyle='steps-post' if discrete else 'default')
+                add_hover(ax, grid[shown], average[shown], (
+                    f'{group} · {hour + 0:.1f} h\nMean {value_text(value)} (n = {n})'
+                    for hour, value, n in zip(grid[shown], average[shown], count[shown])))
     elif tracks:
         grid = _change_grid(tracks, discrete=discrete)
         for group in groups:
@@ -302,6 +313,16 @@ def assay_night_fills(records, metric):
 def assay_statistics(tracks, metric, groups=()):
     groups = sorted(set(groups) | {group for _, group, _ in tracks})
     return _group_curve_records(tracks, metric, groups), assay_endpoints(tracks, metric, groups)
+
+
+def assay_endpoint_values(tracks, metric):
+    """(group, hour) -> each seedling's value at the 24-hour endpoints, drawn as dots on bar charts."""
+    discrete = metric == LATERAL_ROOT_COUNT
+    values = {}
+    for hour in _endpoint_hours(tracks, discrete=discrete):
+        for (_, group, _), value in _endpoint_observations(tracks, hour, discrete=discrete):
+            values.setdefault((group, hour), []).append(value)
+    return values
 
 
 def assay_endpoints(tracks, metric, groups):

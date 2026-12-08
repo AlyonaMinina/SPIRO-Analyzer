@@ -44,7 +44,9 @@ CONDITIONS = (
 
 GROWTH_BARS = (
     'Growth curves and bar charts',
-    'For length, area and colour, the Curve chart shows group means '
+    'Choose what a chart or the Sample list covers in the menu after for: the whole Experiment, one plate, '
+    'or one group on a plate. A group shows each seedling as a thin line with the group mean in bold, and its '
+    'bars carry a dot per seedling. For length, area and colour, the Curve chart shows group means '
     'with 95% confidence bands when at least three seedlings contribute. Bars show the group mean ± '
     'standard deviation at 24, 48, 72 hours and subsequent available intervals. '
     'Missing observations are left out. Tukey HSD compares groups within each time point. Groups sharing '
@@ -229,7 +231,8 @@ INFO_TOPICS = {
         GROWTH_BARS,
         CONDITIONS,
         ('Review and save results',
-         'The Sample list shows the seedlings of the plate with their group, condition and number. Clear Include '
+         'The Sample list shows the seedlings of the experiment, a plate or a group (choose after for) with their '
+         'plate, group, condition and number. Clear Include '
          'to leave a seedling out of every measurement, chart and statistic of this tab, for example a plant '
          'that touches the plate edge or another plant. It stays left out until you tick it again. Tracking '
          'saves results for the plates processed so far. Use Save results after editing the time reference or '
@@ -292,9 +295,9 @@ INFO_TOPICS = {
          'Green/red ratio is the mean green intensity divided by the mean red intensity inside the whole shoot '
          'mask. Green/blue ratio divides the same mean green intensity by the mean blue intensity. Both are '
          'measured on daylight frames only. If a 24-hour endpoint falls at night, SPIRO uses the closest '
-         'daylight frame and keeps the nominal endpoint label. Colour charts and the live chart mark the nights '
-         'with grey bands when the time axis counts from a selected frame; since germination, each seedling has '
-         'its own time zero, so nights do not line up.'),
+         'daylight frame and keeps the nominal endpoint label. Colour charts and the live chart shade the nights. '
+         'Since germination, each seedling has its own time zero, so the shading marks only the hours when every '
+         'seedling in the chart was in the dark.'),
         ('How to read the colour ratios',
          'A higher ratio means a greener shoot, for example from more chlorophyll. A lower ratio has several '
          'possible causes, and the two ratios together hint at which one. Chlorosis (yellowing) raises red '
@@ -315,7 +318,7 @@ INFO_TOPICS = {
         GROWTH_BARS,
         CONDITIONS,
         ('Review and save results',
-         'The Sample list shows the seedlings of the plate; clear Include to leave a seedling out of every '
+         'The Sample list shows the seedlings of the experiment, a plate or a group; clear Include to leave a seedling out of every '
          'measurement, chart and statistic of this tab. Results include per-seedling data, group summaries and '
          'the available charts.'),
         ('Troubleshooting',

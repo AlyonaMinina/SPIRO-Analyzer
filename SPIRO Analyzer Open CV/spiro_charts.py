@@ -601,7 +601,8 @@ def _endpoint_hours(tracks, *, discrete=False):
 
 
 def endpoint_figure(stats, metric, time_key='hours_since_germination', labels=GROWTH_METRICS,
-                    time_label='Hours since germination', order=None, *, unit='seedlings', scope=''):
+                    time_label='Hours since germination', order=None, *, unit='seedlings', scope='', points=None):
+    """Bars of the group means ± SD at each endpoint; points ((group, hour) -> values) adds a dot per seedling."""
     title = f'{labels[metric]} · Mean ± SD of {unit}\nTukey HSD within each time point (α = 0.05)'
     if metric in SHOOT_COLOUR_METRICS:
         title += '\nNight endpoints use the closest daylight frame'
@@ -627,6 +628,10 @@ def endpoint_figure(stats, metric, time_key='hours_since_germination', labels=GR
             ax.bar(x, row['mean'], width=spacing * .9, yerr=error if error else None,
                    color=color, capsize=2, label=label, error_kw=dict(ecolor=foreground, linewidth=1))
             label = None
+            values = (points or {}).get((group, hour))
+            if values:
+                jitter = (np.random.default_rng(index * 1000 + pos).random(len(values)) - .5) * spacing * .5
+                ax.scatter(x + jitter, values, s=16, color=foreground, alpha=.8, linewidths=0, zorder=3)
             spread = f' ± {value_text(error)} SD' if row['std_dev'] is not None else ''
             letters = f'\nTukey group: {row["tukey_hsd_cld"]}' if row['tukey_hsd_cld'] else ''
             add_hover(ax, [(x - spacing * .45, x + spacing * .45)], [(0, row['mean'])],
