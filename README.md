@@ -9,7 +9,8 @@ A semi-automated software combining the previously separated <a href="https://gi
 The root growth assay has been expanded from tracking only the primary root to measuring primary, lateral and adventitious root lengths, as well as total root system length and the number of non-primary roots for each seedling. Furthermore, the new root and shoot growth assays support normalization of growth measurements to a user-defined frame in the time-lapse sequence, enabling accurate, automated growth quantification in experiments initiated after seed germination or in cases where germination could not be detected due to technical issues (e.g. scratches on the agar surface). All assays provide quantitative outputs in the form of CSV files, line and bar charts, and live charts displaying quantitative measurements alongside time-lapse images with segmentation masks.<br>
 
 
-  <img src="https://github.com/AlyonaMinina/SPIRO-Analyzer-OpenCV/blob/main/Files/1.png?raw=true" width="600" align="right">
+<img src="https://github.com/AlyonaMinina/SPIRO-Analyzer-OpenCV/blob/main/Files/1.png?raw=true" width="600" align="right">
+<br>
 <img src="https://raw.githubusercontent.com/AlyonaMinina/SPIRO-Analyzer-OpenCV/main/Files/seed%20germination%20live%20chart.gif" width="600" align="right">
   
   
