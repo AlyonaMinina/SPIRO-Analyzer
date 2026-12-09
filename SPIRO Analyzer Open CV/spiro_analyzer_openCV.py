@@ -79,6 +79,8 @@ class SpiroApp(PreparationTab, GerminationTab, Storage, SpiroBase):
         self.growth_normalization_default = None
         self.growth_normalization_overrides = {}
         self.systems = {}
+        # Per plate, the growth tab whose groups were drawn or edited last: tabs without their own groups use them.
+        self._groups_last_drawn = {}
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill='both', expand=True, padx=4, pady=4)
         self._build_setup()
@@ -597,6 +599,26 @@ class SpiroApp(PreparationTab, GerminationTab, Storage, SpiroBase):
             else:
                 banner.pack_forget()
 
+    def _drawn_growth_groups(self, pid, exclude=None):
+        """The groups drawn for a plate in a growth tab (the one edited last first), or None."""
+        last = self.systems.get(self._groups_last_drawn.get(pid))
+        for system in (last, *self.systems.values()):
+            if system is not None and system is not exclude and pid in system.groups:
+                return system.groups[pid]
+        return None
+
+    def _carry_groups_to_germination(self):
+        """A plate without germination groups takes over the groups drawn in a growth tab."""
+        pid = self._seed_plate_var.get()
+        if not pid or self.plate_rois.get(pid) or self.plate_seeds.get(pid) or self.inputs_locked():
+            return False
+        drawn = self._drawn_growth_groups(pid)
+        if not drawn:
+            return False
+        self._save_germ_groups(drawn)
+        self.germ_groups.refresh()
+        return True
+
     def _invalidate_growth(self, plates=None):
         for system in self.systems.values():
             system.invalidate(plates)
@@ -692,7 +714,7 @@ class SpiroApp(PreparationTab, GerminationTab, Storage, SpiroBase):
         self._manual_px.set(f'{self.px_per_cm:.1f}' if self.px_per_cm else '')
         for state in (self.drift_results, self._drift_references, self._use_drift_by_plate,
                       self._track_ranges, self._track_settings, self.plate_meas, self.plate_germ,
-                      self._assay_save_queue):
+                      self._assay_save_queue, self._groups_last_drawn):
             state.clear()
         self._track_range_plate = None
         self._persist_var.set(DEFAULT_PERSIST_N)
@@ -768,6 +790,7 @@ class SpiroApp(PreparationTab, GerminationTab, Storage, SpiroBase):
             return
         selected = self.nb.select()
         if selected == self.nb.tabs()[1]:
+            self._carry_groups_to_germination()
             self.germ_groups.refresh()
             self._seed_render()
             self._refresh_germ_table()

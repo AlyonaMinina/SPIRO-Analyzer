@@ -93,7 +93,26 @@ ROOT_SEGMENTATION_DEFAULTS = {**GROWTH_SEGMENTATION_DEFAULTS, 'root_edge_smoothi
                               'lateral_tip_gap_mm': 10.0, 'lateral_min_growth_mm': 0.5,
                               # Off by default: keep the primary clear of established laterals
                               # and route it through their starts (see _root_paths).
-                              'lateral_landmarks': False}
+                              'lateral_landmarks': False,
+                              # Thin slanted lines in the background (the ridges of a 3D-printed lid seen
+                              # through the plate) are removed from the root mask: Automatic does so on
+                              # plates where they are common (see resolve_thin_lines).
+                              'thin_lines': 'Automatic'}
+THIN_LINES_AUTOMATIC, THIN_LINES_ON, THIN_LINES_OFF = 'Automatic', 'On', 'Off'
+# Thin lines are narrower than this (preview pixels; 1.25 = 5 full-resolution pixels on a 4x camera image),
+# at least this long (preview pixels), at least this many times longer than wide, and slant at least this
+# many degrees from vertical. Roots are wider and grow down; lid ridges measured 2-3 full-resolution pixels.
+THIN_LINE_WIDTH = 1.25
+THIN_LINE_LENGTH = 5
+THIN_LINE_ELONGATION = 3
+# Once a plate is known to show lines, shorter and stubbier pieces of them are removed too.
+THIN_PIECE_LENGTH = 2
+THIN_PIECE_ELONGATION = 2
+THIN_LINE_SLANT = 30
+# Automatic removes thin lines on a plate when they cover at least this share of the central image in the
+# median sampled frame. Ridged lids measured 0.07-0.4 %; clean plates 0-0.04 %.
+THIN_LINE_SHARE = 0.0005
+THIN_LINE_SAMPLES = 6
 # A lateral leaves the primary towards the tip side or sideways; one pointing back
 # towards the seed by more than this angle (degrees from the primary's direction
 # towards its tip) is background or a crossing root.
@@ -193,8 +212,59 @@ def repair_line_glitches(image, previous=None, contrast=10, min_fraction=1 / 8, 
     return image if repaired is None else repaired
 
 
+def _thin_lines(foreground, native_scale, length=THIN_LINE_LENGTH, elongation=THIN_LINE_ELONGATION):
+    """Thin slanted lines in a mask, and the share of the central image they cover.
+
+    Thin: gone after an opening narrower than a root. The opening also rounds root edges, so the mask
+    within a few pixels of what survives it stays. Each remaining piece that is long, elongated and slants
+    away from vertical is a line.
+    """
+    size = max(3, round(THIN_LINE_WIDTH * native_scale) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+    kept = cv2.dilate(cv2.morphologyEx(foreground, cv2.MORPH_OPEN, kernel), kernel)
+    thin = foreground & ~kept
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(thin, connectivity=8)
+    lines = np.zeros(count, bool)
+    long = np.maximum(stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT]) >= length * native_scale
+    long[0] = False
+    if long.any():
+        ys, xs = np.nonzero(long[labels])
+        index = labels[ys, xs]
+        n = np.bincount(index, minlength=count).astype(float)
+        n[n == 0] = 1
+        mx, my = np.bincount(index, xs, count) / n, np.bincount(index, ys, count) / n
+        dx, dy = xs - mx[index], ys - my[index]
+        cxx, cyy = np.bincount(index, dx * dx, count) / n, np.bincount(index, dy * dy, count) / n
+        cxy = np.bincount(index, dx * dy, count) / n
+        half_gap = np.sqrt(((cxx - cyy) / 2) ** 2 + cxy ** 2)
+        major, minor = (cxx + cyy) / 2 + half_gap, np.maximum((cxx + cyy) / 2 - half_gap, 1e-6)
+        slant = 90 - np.abs(np.degrees(0.5 * np.arctan2(2 * cxy, cxx - cyy)))
+        lines = long & (major >= elongation ** 2 * minor) & (slant >= THIN_LINE_SLANT)
+    line_mask = lines[labels]
+    h, w = foreground.shape
+    share = float(line_mask[h // 7:6 * h // 7, w // 7:6 * w // 7].mean()) if h >= 7 and w >= 7 else 0.0
+    return line_mask, share
+
+
+def resolve_thin_lines(settings, samples, native_scale):
+    """Settings with thin_lines Automatic decided for one plate: On when thin slanted lines are common in
+    the sampled (image, mode) frames, else Off. Deciding once per plate keeps every frame consistent."""
+    settings = dict(settings or {})
+    if settings.get('thin_lines') != THIN_LINES_AUTOMATIC:
+        return settings
+    shares = []
+    for image, mode in samples:
+        foreground = _foreground(image, mode, native_scale, {**settings, 'thin_lines': THIN_LINES_OFF})[0]
+        shares.append(_thin_lines(foreground, native_scale)[1])
+    common = bool(shares) and float(np.median(shares)) >= THIN_LINE_SHARE
+    settings['thin_lines'] = THIN_LINES_ON if common else THIN_LINES_OFF
+    return settings
+
+
 def _foreground(image, mode, native_scale, settings=None):
     """Local intensity residual on a scale larger than a root or a young leaf."""
+    # Only the root assay has the thin-line setting; the shoot assay leaves its mask as it is.
+    thin_lines = (settings or {}).get('thin_lines', THIN_LINES_OFF)
     settings = {**ROOT_SEGMENTATION_DEFAULTS, **(settings or {})}
     factor = 2.0 ** (-0.5 * float(settings['sensitivity']))
     shift = round(3 * float(settings['green_sensitivity']))
@@ -227,6 +297,19 @@ def _foreground(image, mode, native_scale, settings=None):
         foreground |= strong
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     foreground = cv2.morphologyEx(foreground.astype(np.uint8), cv2.MORPH_CLOSE, kernel)
+    if thin_lines in (THIN_LINES_ON, THIN_LINES_AUTOMATIC):
+        # Automatic is decided per plate before tracking; here (a single-frame preview) by this frame.
+        share = _thin_lines(foreground, native_scale)[1] if thin_lines == THIN_LINES_AUTOMATIC else 1.0
+        if share >= THIN_LINE_SHARE:
+            lines = _thin_lines(foreground, native_scale, THIN_PIECE_LENGTH, THIN_PIECE_ELONGATION)[0]
+            # Faint-root recovery re-thresholds delta lower: take the lines out at that level too, and
+            # from delta itself, so no later step brings them back.
+            low = (delta >= max(2, min(threshold - 2, .65 * threshold))).astype(np.uint8)
+            low = cv2.morphologyEx(low, cv2.MORPH_CLOSE, kernel)
+            lines |= _thin_lines(low, native_scale, THIN_PIECE_LENGTH, THIN_PIECE_ELONGATION)[0]
+            lines = cv2.dilate(lines.astype(np.uint8), kernel).astype(bool)
+            foreground[lines] = 0
+            delta[lines] = 0
     min_area = float(settings['min_speck_px']) * native_scale ** 2
     if min_area > 0:
         _, labels, stats, _ = cv2.connectedComponentsWithStats(foreground)

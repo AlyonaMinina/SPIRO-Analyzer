@@ -11,11 +11,13 @@ GROWTH_TIME = (
 
 GROWTH_LIVE = (
     'Live chart',
-    'Plays the plate beside a growth chart of one measurement; the frame slider moves both. All groups shows '
-    'group means on the plate. One group shows each seedling, with its marker on the plate in the colour of its '
-    'line. The time axis counts hours since the selected frame, so one cursor marks the frame for every '
-    'seedling. Image, X axis and Style choose the framing, the time range and whether curves draw over time. '
-    'Export GIF / MP4 saves what the view shows.',
+    'Plays the plate beside a growth chart of one measurement; the frame slider moves both. It is laid out as '
+    'in the germination tab, with Measurement to choose what is plotted and Show masks to draw the traces (the '
+    'layers ticked in the Plate view). All groups shows group means on the plate. One group shows each '
+    'seedling, with the image cropped to the group and each marker in the colour of its line. The time axis '
+    'counts hours since the selected frame, so one cursor marks the frame for every seedling. X axis chooses '
+    'the time range. Style shows the complete curves with a moving cursor (Cursor) or draws them as the '
+    'frames play (Draw over time). Export GIF / MP4 saves what the view shows.',
 )
 
 GROWTH_SAVED = (
@@ -85,11 +87,16 @@ INFO_TOPICS = {
         ('Calibrate the scale',
          'Detect the scale bar or enter a calibration in pixels per centimetre (px/cm). Divide pixel lengths by '
          'this scale to get centimetres. Divide pixel areas by the scale squared to get square centimetres.'),
-        ('Align frames and save edits',
+        ('Align, crop and save',
          'Drift correction aligns each plate’s frames to a reference. Compare the original and corrected images '
-         'side by side, then use the corrected data for analysis if the alignment looks right. Save the edits can '
-         'save a session and export the corrected images, with optional cropping and night greyscale: as TIFF '
-         'stacks at full resolution and calibrated in cm, or as GIF or MP4 at reduced size for slides.'),
+         'side by side, then use the corrected data for analysis if the alignment looks right. Crop the image sets '
+         'one area for the whole experiment: drag the frame on the drift-corrected image. Apply shows the previews '
+         'cropped, and Edit crop shows the whole frame again. The germination, root '
+         'and shoot tabs then open in Cropped view, live charts of all groups show only that area, and saved '
+         'image stacks are cropped to it. Cropping changes what is shown and saved, not the measurements, and '
+         'the original images are kept. Save stores the session and can export the corrected images, with '
+         'optional night greyscale: as TIFF stacks at full resolution and calibrated in cm, or as GIF or MP4 at '
+         'reduced size for slides.'),
         ('Troubleshooting',
          'Lengths or areas look too large or too small: check the calibration. If Autodetect scale bar picked '
          'the wrong object, enter the value in Override (px/cm), or align the line with the 1 cm scale bar.\n'
@@ -122,9 +129,10 @@ INFO_TOPICS = {
          'per-seed file keeps it, marked excluded.'),
         ('Live chart',
          'Plays the plate beside the germination curve; the frame slider moves both. Seeds are ringed in red '
-         'until they germinate and in green from the germination frame on. Group, Image, X axis and Style choose '
-         'the seeds, the framing, the time range and whether curves draw over time. Export GIF / MP4 saves what '
-         'the view shows.'),
+         'until they germinate and in green from the germination frame on. Group chooses the seeds, and one group '
+         'is shown cropped to it. X axis chooses the time range. Style shows the complete curves with a moving '
+         'cursor (Cursor) or draws them as the frames play (Draw over time). Nights are shaded grey. '
+         'Export GIF / MP4 saves what the view shows.'),
         ('Final germination',
          'Final germination is the percentage of analyzed seeds that germinated by the end of the time-lapse: '
          'germinated seeds divided by seeds analyzed. It measures how many seeds germinate. The T50 file lists it '
@@ -297,7 +305,7 @@ INFO_TOPICS = {
          'Green/red ratio is the mean green intensity divided by the mean red intensity inside the whole shoot '
          'mask. Green/blue ratio divides the same mean green intensity by the mean blue intensity. Both are '
          'measured on daylight frames only. If a 24-hour endpoint falls at night, SPIRO uses the closest '
-         'daylight frame and keeps the nominal endpoint label. Colour charts and the live chart shade the nights. '
+         'daylight frame and keeps the nominal endpoint label. All curve charts and live charts shade the nights grey, as the legend explains. '
          'Since germination, each seedling has its own time zero, so the shading marks only the hours when every '
          'seedling in the chart was in the dark.'),
         ('How to read the colour ratios',

@@ -12,7 +12,7 @@ import tkinter as tk
 from PIL import Image, ImageDraw
 from datetime import datetime
 from pathlib import Path
-from spiro_base import (ACCENT, BG, BORDER, FG, PANEL, RoundedButton, UI_FONT, UI_FONT_BOLD, UI_FONT_SM,
+from spiro_base import (ACCENT, BG, BORDER, FG, PANEL, PLATE_INTERIOR, RoundedButton, UI_FONT, UI_FONT_BOLD, UI_FONT_SM,
                         YELLOW, _preview_geometry, _preview_zoom, piltk, playback_delay, rounded_image,
                         rounded_piltk)
 from spiro_combine import STACKS_FOLDER, growth_plate_coverage, latest_session
@@ -601,7 +601,24 @@ class PreparationTab:
                                                variable=self._use_drift, command=self._change_analysis_source,
                                                style='Panel.TCheckbutton')
         self._use_drift_btn.pack(anchor='w')
-        self._save_edits_step = save = sidebar.step('Save the edits')
+
+        # One crop for the experiment: the assay previews, live charts and saved stacks show only this area.
+        self._crop_step = crop = sidebar.step('Crop the image', on_open=lambda: self._setup_preview(True))
+        self._crop_enabled = tk.BooleanVar(value=False)
+        self._crop_toggle = ttk.Checkbutton(crop, text='Crop the image', variable=self._crop_enabled,
+                                            command=self._toggle_crop, style='Panel.TCheckbutton')
+        self._crop_toggle.pack(anchor='w')
+        ttk.Label(crop, text='Drag the frame on the corrected image.', style='Small.Sidebar.TLabel',
+                  wraplength=243).pack(anchor='w', padx=(22, 0), pady=(2, 4))
+        # Apply shows the previews cropped; Edit crop shows the whole frame again to change it.
+        self._crop_applied = False
+        self._crop_apply_btn = RoundedButton(crop, text='Apply', bg=PANEL, command=self._apply_crop)
+        self._crop_apply_btn.pack(fill='x')
+        self._stack_crop_info = tk.StringVar()
+        self._stack_crop_label = ttk.Label(crop, textvariable=self._stack_crop_info, style='Small.Sidebar.TLabel',
+                                           wraplength=243)
+
+        self._save_edits_step = save = sidebar.step('Save')
         self._export_corrected_stacks = tk.BooleanVar(value=False)
         self._save_drift_tiff_btn = ttk.Checkbutton(save, text='Save drift-corrected image stacks',
                                                     variable=self._export_corrected_stacks,
@@ -632,13 +649,6 @@ class PreparationTab:
                                                     variable=self._night_grayscale, style='Panel.TCheckbutton',
                                                     command=lambda: self._setup_preview(True))
         self._night_grayscale_btn.pack(anchor='w')
-        self._crop_enabled = tk.BooleanVar(value=False)
-        self._crop_toggle = ttk.Checkbutton(save, text='Crop unnecessary area', variable=self._crop_enabled,
-                                            command=self._toggle_crop, style='Panel.TCheckbutton')
-        self._crop_toggle.pack(anchor='w')
-        self._stack_crop_info = tk.StringVar()
-        self._stack_crop_label = ttk.Label(save, textvariable=self._stack_crop_info, style='Small.Sidebar.TLabel',
-                                           wraplength=265)
         self._save_edits_btn = RoundedButton(save, text='Save', primary=True, bg=PANEL, command=self._save_setup_edits)
         self._save_edits_btn.pack(fill='x', pady=(5, 0))
 
@@ -782,7 +792,8 @@ class PreparationTab:
             canvas.delete('all')
             if image is not None:
                 pil, scale, pad, crop, self._drift_pan, (rows, cols) = _preview_geometry(
-                    image, viewport, self._drift_zoom, self._drift_pan, self._drift_interior.get())
+                    image, viewport, self._drift_zoom, self._drift_pan,
+                    self._applied_crop() or self._drift_interior.get())
                 self._drift_viewports[canvas] = (scale, pad, crop, pil.size)
                 canvas._drift_photo = rounded_piltk(pil, canvas)
                 canvas.create_image(*pad, anchor='nw', image=canvas._drift_photo)
@@ -829,17 +840,54 @@ class PreparationTab:
         crop = self._stack_crop_state
         return crop['roi'] if crop and crop['enabled'] else None
 
+    def _view_crop(self):
+        """What Cropped view shows in the assay tabs: the experiment crop, or the fixed plate interior."""
+        roi = self._crop_roi()
+        return tuple(float(v) for v in roi) if roi is not None else True
+
+    def _crop_changed(self):
+        """A crop just set turns on Cropped view in every assay tab; turning cropping off turns it off."""
+        on = self._crop_roi() is not None
+        views = [getattr(self, '_seed_interior', None)]
+        views += [getattr(system, 'interior', None) for system in getattr(self, 'systems', {}).values()]
+        for view in views:
+            if view is not None:
+                view.set(on)
+        for system in getattr(self, 'systems', {}).values():
+            system.zoom, system.pan = 1.0, (0.0, 0.0)
+        if hasattr(self, '_seed_zoom'):
+            self._seed_zoom, self._seed_pan = 1.0, (0.0, 0.0)
+
+    def _applied_crop(self):
+        """The crop the previews are cut to after Apply, else None."""
+        roi = self._crop_roi()
+        return tuple(float(v) for v in roi) if self._crop_applied and roi is not None else None
+
+    def _apply_crop(self):
+        if self._crop_roi() is None:
+            return
+        self._end_crop_drag()
+        self._crop_applied = not self._crop_applied
+        self._drift_zoom, self._drift_pan = 1.0, (0.0, 0.0)
+        self._update_crop_controls()
+        self._setup_preview(True)
+
     def _update_crop_controls(self):
         pid = self._drift_plate_var.get()
         has_reference = self._crop_reference(pid) is not None
         ready = self._setup_ready() and not self.inputs_locked() and has_reference
         self._crop_enabled.set(self._crop_roi() is not None)
+        if self._crop_roi() is None:
+            self._crop_applied = False
         self._crop_toggle.configure(state='normal' if ready else 'disabled')
+        usable = ready and self._crop_roi() is not None
+        self._crop_apply_btn.configure(text='Edit crop' if self._crop_applied else 'Apply',
+                                       command=self._apply_crop if usable else None)
         text = 'Available after drift correction.' if not has_reference and self._setup_ready() else ''
         self._stack_crop_info.set(text)
-        # Shown only when there is something to say, so it takes no room above the Save button otherwise.
+        # Shown only when there is something to say.
         if text and not self._stack_crop_label.winfo_manager():
-            self._stack_crop_label.pack(anchor='w', padx=(22, 0), before=self._save_edits_btn)
+            self._stack_crop_label.pack(anchor='w', padx=(22, 0), pady=(2, 0))
         elif not text:
             self._stack_crop_label.pack_forget()
 
@@ -849,12 +897,17 @@ class PreparationTab:
             return
         if self._crop_enabled.get():
             if self._stack_crop_state is None:
-                # Start from the plate interior used by "Plate interior only".
-                self._stack_crop_state = {'roi': (0.17, 0.085, 0.80, 0.86), 'enabled': True}
+                # Start from the fixed plate interior.
+                self._stack_crop_state = {'roi': PLATE_INTERIOR, 'enabled': True}
             self._stack_crop_state['enabled'] = True
             self._setup_preview(True)
         elif self._stack_crop_state is not None:
             self._stack_crop_state['enabled'] = False
+            if self._crop_applied:
+                self._crop_applied = False
+                self._drift_zoom, self._drift_pan = 1.0, (0.0, 0.0)
+                self._setup_preview(True)
+        self._crop_changed()
         self._end_crop_drag()
         self._autosave_session()
 
@@ -866,7 +919,7 @@ class PreparationTab:
         self._update_crop_controls()
 
     def _crop_editable(self):
-        return (not self.inputs_locked() and self._crop_roi() is not None
+        return (not self.inputs_locked() and self._crop_roi() is not None and not self._crop_applied
                 and self._crop_reference(self._drift_plate_var.get()) is not None)
 
     def _crop_image_point(self, event, *, clamp=False):
@@ -898,7 +951,8 @@ class PreparationTab:
         canvas = self._drift_reg_c
         canvas.delete('stack_crop_roi')
         bounds = self._shown_crop()
-        if bounds is None or self._crop_view is None or canvas not in self._drift_viewports:
+        # After Apply the preview is the crop itself, so no frame is drawn.
+        if bounds is None or self._crop_applied or self._crop_view is None or canvas not in self._drift_viewports:
             return
         _, pad, _, size = self._drift_viewports[canvas]
         left, top, right, bottom = self._crop_canvas_bounds(bounds)
@@ -979,6 +1033,7 @@ class PreparationTab:
             return
         if self._crop_live is not None and not self.inputs_locked():
             self._stack_crop_state = {'roi': self._crop_live, 'enabled': True}
+            self._crop_changed()
             self._autosave_session()
         self._end_crop_drag()
 
@@ -1048,7 +1103,7 @@ class PreparationTab:
             if errors:
                 self._setup_save.finish(f'Saving incomplete · {stack_format} export failed' if session_saved else
                                         'Saving failed')
-                messagebox.showwarning('Save the edits', '\n'.join(errors), parent=self)
+                messagebox.showwarning('Save', '\n'.join(errors), parent=self)
             else:
                 self._setup_save.finish(f'Results saved in {folder.name}/{name}')
             if save_stacks and missing:
@@ -1090,6 +1145,7 @@ class PreparationTab:
         ready = self._setup_ready()
         locked = running or self.inputs_locked()
         self._setup_sidebar.set_enabled(self._drift_step, ready)
+        self._setup_sidebar.set_enabled(self._crop_step, ready)
         self._setup_sidebar.set_enabled(self._save_edits_step, ready)
         self._drift_run_btn.configure(text='Correcting drift…' if running else 'Run drift correction',
                                       command=self._run_drift if ready and not locked else None)

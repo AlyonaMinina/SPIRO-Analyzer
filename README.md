@@ -74,10 +74,11 @@ Image preparation (called preprocessing in earlier SPIRO versions) gets the time
 - The same scale is applied to all images in the opened experiment folder.
 <br>
 
-**Align frames and save edits**
+**Align, crop and save**
 - Drift correction aligns each plate’s frames to a reference frame.
 - Compare the original and corrected images side by side, then tick "Use corrected data for analysis" if the alignment looks right.
-- "Save the edits" saves a session and can export the corrected images, with optional cropping and night images in greyscale. Choose the format:
+- "Crop the image" sets one area for the whole experiment: tick it and drag the frame on the corrected image. "Apply" shows the previews cropped; "Edit crop" shows the whole frame again. The germination, root and shoot tabs then open in "Cropped view", live charts of all groups show only this area, and saved image stacks are cropped to it. Cropping changes what is shown and saved, not the measurements, and the original images are kept.
+- "Save" stores the session and can export the corrected images, with night images optionally in greyscale. Choose the format:
   - TIFF: one stack per plate at full resolution, calibrated in cm, for measuring in ImageJ/Fiji;
   - MP4: a video per plate, at most 1920 px wide or high, 10 frames per second, for slides and talks;
   - GIF: an animation per plate, at most 720 px, 10 frames per second, for web pages and e-mail. GIFs are several times larger than MP4s: crop to the area you need.
@@ -119,7 +120,7 @@ Final germination is the percentage of analyzed seeds that germinated by the end
 
 **Live chart**
 <br>
-Plays the plate time-lapse beside the germination curve. Seeds are ringed in red until they germinate and in green from the germination frame on. "Export GIF / MP4" saves the animation, optionally with night frames in greyscale.
+Plays the plate time-lapse beside the germination curve; the frame slider moves both. Seeds are ringed in red until they germinate and in green from the germination frame on. All three tabs share the same live chart: "Group" chooses the seeds (one group is shown cropped to it), "X axis" the time range, and "Style" whether the curves are complete with a moving cursor ("Cursor") or are drawn as the frames play ("Draw over time"). Nights are shaded grey and labelled "Night". "Export GIF / MP4" saves what the view shows, optionally with night frames in greyscale.
 
 **Troubleshooting**
 <br>
@@ -174,7 +175,7 @@ Choose what a chart or the Sample list covers in the menu after "for": the whole
 
 **Live chart**
 <br>
-Plays the plate time-lapse beside a growth chart of one measurement. "Export GIF / MP4" saves the animation.
+Plays the plate time-lapse beside a growth chart of one measurement, laid out as in the germination tab, with "Measurement" to choose what is plotted and "Show masks" to draw the traces (the layers ticked in the Plate view). All groups shows group means; one group shows each seedling, with its marker in the colour of its line. "Export GIF / MP4" saves the animation.
 <br>
 
 **Review and save results**
@@ -220,7 +221,7 @@ The shoot includes the hypocotyl and ends at the root/shoot border, where the gr
 
 **How colour is quantified**
 <br>
-Green/red ratio is the mean green intensity divided by the mean red intensity inside the whole shoot mask. Green/blue ratio divides the same mean green intensity by the mean blue intensity. Both are measured on daylight frames only. If a 24-hour endpoint falls at night, SPIRO Analyzer uses the closest daylight frame and keeps the nominal endpoint label. Colour charts and the live chart shade the nights. Since germination, each seedling has its own time zero, so the shading marks only the hours when every seedling in the chart was in the dark.
+Green/red ratio is the mean green intensity divided by the mean red intensity inside the whole shoot mask. Green/blue ratio divides the same mean green intensity by the mean blue intensity. Both are measured on daylight frames only. If a 24-hour endpoint falls at night, SPIRO Analyzer uses the closest daylight frame and keeps the nominal endpoint label. All curve charts and live charts, for every assay, shade the nights grey, as the legend explains. Since germination, each seedling has its own time zero, so the shading marks only the hours when every seedling in the chart was in the dark.
 <br>
 
 **How to read the colour ratios**
@@ -240,7 +241,7 @@ Choose what a chart or the Sample list covers in the menu after "for": the whole
 
 **Live chart**
 <br>
-Plays the plate time-lapse beside a growth chart of one measurement. "Export GIF / MP4" saves the animation.
+Plays the plate time-lapse beside a growth chart of one measurement, laid out as in the germination tab, with "Measurement" to choose what is plotted and "Show masks" to draw the shoot outlines. "Export GIF / MP4" saves the animation.
 <br>
 
 **Review and save results**

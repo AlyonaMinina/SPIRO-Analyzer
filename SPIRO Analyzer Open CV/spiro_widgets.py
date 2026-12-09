@@ -3,11 +3,13 @@ segmentation settings and chart hover labels."""
 
 import numpy as np
 import tkinter as tk
-from spiro_base import (BG, FG, GREEN, GradientBar, PANEL, ROI_OUTLINE, RoundedButton, UI_FONT_BOLD,
+from spiro_base import (BG, BUTTON_GREEN, FG, GREEN, GradientBar, PANEL, ROI_OUTLINE, RoundedButton, UI_FONT_BOLD,
                         UI_FONT_SM, YELLOW, respell, tidy_label)
-from spiro_growth import LOCAL_MEDIAN, ROLLING_BALL
+from spiro_growth import LOCAL_MEDIAN, ROLLING_BALL, THIN_LINES_AUTOMATIC, THIN_LINES_OFF, THIN_LINES_ON
 from spiro_style import HINT
 from tkinter import messagebox, ttk
+
+ROI_SELECTED = BUTTON_GREEN   # the selected group's frame and name box
 
 
 def _sensitivity_text(value):
@@ -79,6 +81,14 @@ BASIC_SETTINGS = {'sensitivity', 'green_sensitivity', 'min_speck_px', 'growth_co
 # On/off settings shown as checkboxes below the sliders.
 TOGGLE_SETTINGS = {'growth_constraints': 'Apply time-lapse constraints (roots cannot shrink or vanish)',
                    'lateral_landmarks': 'Use lateral roots as landmarks for the primary root'}
+
+
+# Settings chosen from a list: title, choices, and a hint below the list.
+CHOICE_SETTINGS = {'thin_lines': ('Ignore thin slanted background lines',
+                                  (THIN_LINES_AUTOMATIC, THIN_LINES_ON, THIN_LINES_OFF),
+                                  'Lid ridges or scratches seen through the plate. Automatic ignores them on '
+                                  'plates where they are common. On also removes lateral roots thinner than '
+                                  'the lines.')}
 
 
 GROUP_ROWS = 8      # the group list grows to this many rows before it scrolls
@@ -371,7 +381,7 @@ class GroupEditor:
             self.redraw()
 
     def highlight(self, to_canvas, pad, size):
-        """Mark the group selected in the list, or being dragged, on the plate preview: a darker, bolder frame
+        """Mark the group selected in the list, or being dragged, on the plate preview: its frame in green
         and its name, so it is clear which group a resize or rename changes. Pointing at any group shows its
         name too (see _hover)."""
         canvas = self.canvas()
@@ -395,12 +405,11 @@ class GroupEditor:
             canvas.create_rectangle(x0, y0, x1, y1, outline='', fill='', state='disabled',
                                     tags=('group_highlight', 'group_area', f'group_area:{roi["id"]}'))
             if str(roi['id']) == target:
-                # A dark band under the white outline: bolder, and visible on light agar and dark background.
-                canvas.create_rectangle(x0, y0, x1, y1, outline='#000000', width=6, tags='group_highlight')
-                canvas.create_rectangle(x0, y0, x1, y1, outline=ROI_OUTLINE, width=2, tags='group_highlight')
-                self._name_label(canvas, roi, (x0, y0, x1, y1), bounds, 'group_highlight')
+                # The thin white outline turns the green of the buttons.
+                canvas.create_rectangle(x0, y0, x1, y1, outline=ROI_SELECTED, width=2, tags='group_highlight')
+                self._name_label(canvas, roi, (x0, y0, x1, y1), bounds, 'group_highlight', ROI_SELECTED)
 
-    def _name_label(self, canvas, roi, box, bounds, tags):
+    def _name_label(self, canvas, roi, box, bounds, tags, edge=ROI_OUTLINE):
         """The group's name just above its top-left corner, outside the group and clear of its seeds; below
         the group where the preview has no room above, and inside its bottom edge where neither fits."""
         name = roi['name'] + (f' · {roi["condition"]}' if self.app.separate_conditions.get()
@@ -418,7 +427,7 @@ class GroupEditor:
             ty = y1 - height - 4
         tx = max(left + 2, min(x0, right - width - 2))
         canvas.coords(label, tx + 4, ty + 2)
-        backing = canvas.create_rectangle(tx, ty, tx + width, ty + height, fill='#1b1b1b', outline=ROI_OUTLINE,
+        backing = canvas.create_rectangle(tx, ty, tx + width, ty + height, fill='#1b1b1b', outline=edge,
                                           tags=tags)
         canvas.tag_lower(backing, label)
 
@@ -733,6 +742,19 @@ class SegmentationSettings:
                                                   values=(LOCAL_MEDIAN, ROLLING_BALL), state='readonly')
             self.background_picker.pack(fill='x', pady=(0, 4))
             self.background_picker.bind('<<ComboboxSelected>>', self._background_changed)
+        self.choices, self.choice_pickers = {}, {}
+        for key, (title, options, hint) in CHOICE_SETTINGS.items():
+            if key not in defaults:
+                continue
+            box = holder(key)
+            ttk.Label(box, text=title, style='Sidebar.TLabel').pack(anchor='w', pady=(6, 0))
+            self.choices[key] = tk.StringVar(value=self.current[key])
+            picker = ttk.Combobox(box, textvariable=self.choices[key], values=options, state='readonly')
+            picker.pack(fill='x')
+            picker.bind('<<ComboboxSelected>>', lambda _event, key=key: self._chosen(key))
+            self.choice_pickers[key] = picker
+            ttk.Label(box, text=hint, style='Small.Sidebar.TLabel', foreground=HINT,
+                      wraplength=265).pack(anchor='w', pady=(0, 4))
         for key, title, low, high, _step, left, right, text in specs:
             box = holder(key)
             head = ttk.Frame(box, style='Panel.TFrame')
@@ -800,6 +822,13 @@ class SegmentationSettings:
             self._show_advanced_state()
             self.on_change()
 
+    def _chosen(self, key):
+        value = self.choices[key].get()
+        if value != self.current[key]:
+            self.current[key] = value
+            self._show_advanced_state()
+            self.on_change()
+
     def _toggled(self, key):
         value = bool(self.toggles[key].get())
         if value != self.current[key]:
@@ -830,6 +859,10 @@ class SegmentationSettings:
             self.current['background_method'] = (method if method in (LOCAL_MEDIAN, ROLLING_BALL)
                                                   else self.defaults['background_method'])
             self.background_mode.set(self.current['background_method'])
+        for key, variable in self.choices.items():
+            value = values[key]
+            self.current[key] = value if value in CHOICE_SETTINGS[key][1] else self.defaults[key]
+            variable.set(self.current[key])
         for key, (_, _, low, high, step, *_rest, text) in self.specs.items():
             value = values[key]
             if not isinstance(value, (int, float)) or isinstance(value, bool) or not low <= value <= high:
@@ -854,6 +887,8 @@ class SegmentationSettings:
         self.enabled = enabled
         if self.background_picker is not None:
             self.background_picker.configure(state='readonly' if enabled else 'disabled')
+        for picker in self.choice_pickers.values():
+            picker.configure(state='readonly' if enabled else 'disabled')
         rolling = self.current.get('background_method') == ROLLING_BALL
         inactive = {'background_scale' if rolling else 'rolling_ball_radius_px'}
         if not self.current.get('growth_constraints', True):

@@ -675,6 +675,7 @@ class Storage:
                         self._stack_crop_state = {'roi': (x0, y0, x1, y1), 'enabled': crop.get('enabled') is not False}
         super()._restore_drift_session(session)
         self._update_crop_controls()
+        self._crop_changed()
 
     def _restore_growth_session(self, saved, plates):
         if isinstance(saved, dict):

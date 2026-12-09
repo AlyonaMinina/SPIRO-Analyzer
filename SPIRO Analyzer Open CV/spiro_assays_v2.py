@@ -5,9 +5,9 @@ import re
 import numpy as np
 from matplotlib.ticker import MaxNLocator
 
-from spiro_charts import (_WHITE_EXPORT, GROWTH_METRICS, LATERAL_ROOT_COUNT, _change_grid, _chart_foreground, _endpoint_hours,
+from spiro_charts import (GROWTH_METRICS, LATERAL_ROOT_COUNT, _change_grid, _chart_foreground, _endpoint_hours,
                           _endpoint_observations, _figure, _group_curve, _group_curve_records, _growth_measurement_excluded,
-                          _legend, _seed_series, add_hover, group_colors, tukey_letters, value_text)
+                          _legend, _seed_series, add_hover, group_colors, shade_nights, tukey_letters, value_text)
 from spiro_growth import SHOOT_GREEN_RED, SHOOT_GREEN_BLUE, SHOOT_COLOUR_METRICS
 
 
@@ -90,42 +90,6 @@ def track_identities(records):
         if record['hours_from_reference'] is not None:
             frames[record['hours_from_reference']] = record['frame_number']
     return identities
-
-
-# Nights are darker than day on the dark chart, and light grey on white exports.
-NIGHT_SHADE = dict(color='#000000', alpha=.35, linewidth=0, zorder=0)
-NIGHT_SHADE_PRINT = dict(color='#8c8c8c', alpha=.16, linewidth=0, zorder=0)
-NIGHT_BIN_H = .25
-
-
-def night_spans(samples):
-    """(start, end) hours of the nights, from (hour, 'day' or 'night') samples of one time axis.
-
-    Samples within the same quarter hour count as one moment, so plates imaged seconds apart and
-    seedlings timed from their own germination line up. A moment is night only when every sample there
-    is a night frame: on a since-germination axis, only where all the seedlings shown were in the dark.
-    Each span reaches halfway to the neighbouring day moments.
-    """
-    modes = {}
-    for hour, mode in samples:
-        if hour is not None and np.isfinite(hour):
-            modes.setdefault(round(float(hour) / NIGHT_BIN_H) * NIGHT_BIN_H, set()).add(mode)
-    hours = sorted(modes)
-    night = [modes[h] == {'night'} for h in hours]
-    spans, start = [], None
-    for i, hour in enumerate(hours):
-        if night[i] and start is None:
-            start = (hours[i - 1] + hour) / 2 if i else hour
-        if start is not None and (i + 1 == len(hours) or not night[i + 1]):
-            spans.append((start, (hour + hours[i + 1]) / 2 if i + 1 < len(hours) else hour))
-            start = None
-    return spans
-
-
-def shade_nights(ax, spans):
-    shade = NIGHT_SHADE_PRINT if _WHITE_EXPORT.get() else NIGHT_SHADE
-    for start, end in spans:
-        ax.axvspan(start, end, **shade)
 
 
 def metric_name(label):

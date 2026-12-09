@@ -10,16 +10,17 @@ from PIL import Image
 from pathlib import Path
 from spiro_assays_v2 import (GERMINATION, LATERAL_ROOT_COUNT, ROOT_TOTAL_COMPONENTS, SELECTED_FRAME,
                              assay_chart, assay_crossing_estimates, assay_endpoint_values, assay_endpoints,
-                             assay_night_fills, assay_statistics, assay_tracks, metric_name, night_spans,
+                             assay_night_fills, assay_statistics, assay_tracks, metric_name,
                              selected_system_total, track_identities)
 from spiro_base import (BAR_CHART_VIEW, BG, CURVE_CHART_VIEW, FG, PANEL, PLATE_VIEW, ROI_OUTLINE,
                         RoundedButton, SAMPLE_LIST_VIEW, ScopeChooser, UI_FONT, UI_FONT_SM, YELLOW,
                         _preview_geometry, _preview_zoom, piltk, plate_labels, playback_delay, rounded_piltk)
-from spiro_charts import condition_panels, endpoint_figure, file_name, white_chart_exports
+from spiro_charts import condition_panels, endpoint_figure, file_name, night_spans, white_chart_exports
 from spiro_combine import PARAMETERS, TIME_FOLDERS
 from spiro_drift import night_grayscale_bgr
-from spiro_growth import (GROWTH_SEGMENTATION_DEFAULTS, ROOT_SEGMENTATION_DEFAULTS, SHOOT_COLOUR_METRICS,
-                          _foreground, _length_in_cm, night_gap_fills, traced_root_pixels, track_growth)
+from spiro_growth import (GROWTH_SEGMENTATION_DEFAULTS, ROOT_SEGMENTATION_DEFAULTS, THIN_LINE_SAMPLES, THIN_LINES_ON,
+                          _foreground, _length_in_cm, night_gap_fills, resolve_thin_lines, traced_root_pixels,
+                          track_growth)
 from spiro_growth_debug import growth_debug_steps, write_growth_debug
 from spiro_live import GrowthHost, LIVE_CHART_VIEW, LivePanel
 from spiro_seeds import GerminationResult, detect_seedlings_in_roi, number_in_groups
@@ -30,7 +31,7 @@ from spiro_widgets import (GroupEditor, ROOT_SETTINGS, SHOOT_SETTINGS, SaveIndic
 from tkinter import messagebox, ttk
 
 
-ROOT_ANCHOR_DETECTOR_VERSION = 8   # 8: no stemless seed blobs away from the seedling row; 7: no anchors beside pen marks; 6: shoot specks on a root don't pull the anchor down
+ROOT_ANCHOR_DETECTOR_VERSION = 9   # 9: seed colour judged against the plate around it; 8: no stemless seed blobs away from the seedling row; 7: no anchors beside pen marks; 6: shoot specks on a root don't pull the anchor down
 
 
 def _full_resolution_view(full, display_shape, interior, scale, crop, size):
@@ -184,8 +185,9 @@ class SystemAssay(GrowthCache):
             self.playback, self.toggle_play, self.slide, frame_number=self.frame_number,
             frame_width=150, speed_width=53)
         self.interior = tk.BooleanVar(value=False)
-        ttk.Checkbutton(self.playback, text='Plate interior only', variable=self.interior,
-                        command=self.reset_zoom).pack(side='left', padx=5)
+        self.interior_btn = ttk.Checkbutton(self.playback, text='Cropped view', variable=self.interior,
+                                            command=self.reset_zoom)
+        self.interior_btn.pack(side='left', padx=5)
         self.view = tk.StringVar(value=PLATE_VIEW)
         views = (PLATE_VIEW, SAMPLE_LIST_VIEW, CURVE_CHART_VIEW, BAR_CHART_VIEW, LIVE_CHART_VIEW)
         self.view_combo = ttk.Combobox(bar, textvariable=self.view, width=18, state='readonly',
@@ -383,9 +385,14 @@ class SystemAssay(GrowthCache):
             names = {r['id']: (r['name'], r.get('condition', '')) for r in inherited}
             return [dict(r, name=names[r['id']][0], condition=names[r['id']][1])
                     for r in self.groups.get(pid, []) if r['id'] in names]
-        return self.groups.get(pid, self.app.plate_rois.get(pid, []))
+        if pid in self.groups:
+            return self.groups[pid]
+        # Not drawn here yet: the groups drawn in the other growth tab, else the germination groups.
+        drawn = self.app._drawn_growth_groups(pid, exclude=self)
+        return drawn if drawn is not None else self.app.plate_rois.get(pid, [])
 
     def set_groups(self, rois):
+        self.app._groups_last_drawn[self.pid] = next(k for k, s in self.app.systems.items() if s is self)
         if self.app._only_labels_differ(self.app._copy_rois(self.get_groups()), self.app._copy_rois(rois)):
             if self.inherited():
                 # Groups taken over from germination carry its names: rename them there, for every assay.
@@ -929,9 +936,14 @@ class SystemAssay(GrowthCache):
             self.live.leave()
         for widget in (self.legend, self.canvas, self.live, self.review_panel):
             widget.pack_forget()
-        if view in (PLATE_VIEW, LIVE_CHART_VIEW):
-            # The frame player and the mask layers drive the live chart too.
+        if view == PLATE_VIEW:
+            # The live chart has its own row of settings, as in germination; it draws the layers ticked here.
             self.legend.pack(anchor='center', pady=4)
+        # The frame player drives the live chart, which has its own framing.
+        if live:
+            self.interior_btn.pack_forget()
+        elif not self.interior_btn.winfo_manager():
+            self.interior_btn.pack(side='left', padx=5)
         content = self.review_panel if view == SAMPLE_LIST_VIEW else self.live if live else self.canvas
         content.pack(fill='both', expand=True)
         if view in (PLATE_VIEW, LIVE_CHART_VIEW):
@@ -1009,9 +1021,9 @@ class SystemAssay(GrowthCache):
                                            identities=track_identities(data),
                                            estimates=assay_crossing_estimates(data, metric),
                                            fills=assay_night_fills(data, metric), mean=tracks,
-                                           nights=_colour_nights(data, metric, mode))
+                                           nights=_chart_nights(data))
                     return assay_chart(tracks, self.metrics[metric], mode, groups, scope, metric=metric,
-                                       on=place, nights=_colour_nights(data, metric, mode))
+                                       on=place, nights=_chart_nights(data))
 
                 chart = _by_condition(draw, data, share_x=kind != BAR_CHART_VIEW)
                 self._chart = key, self.app._raster_chart(chart)
@@ -1033,7 +1045,7 @@ class SystemAssay(GrowthCache):
         else:
             self.hint.set('Scroll to zoom')
         pic, scale, pad, crop, self.pan, (rows, cols) = _preview_geometry(
-            image, self.canvas, self.zoom, self.pan, self.interior.get())
+            image, self.canvas, self.zoom, self.pan, self.interior.get() and self.app._view_crop())
         if self.full_resolution.get():
             pic = self.app._full_resolution_pic(pic, frame, drift, image.shape, (rows, cols), scale, crop,
                                                 greyscale, self.render,
@@ -1300,6 +1312,8 @@ class SystemAssay(GrowthCache):
                 self.status.set('No seedlings reached the selected frame range')
                 return
             self.results[pid] = result
+            self.segmentation.note.set('Thin slanted lines in the background (such as lid ridges) were ignored '
+                                       'on this plate.' if result.get('thin_lines_removed') else '')
             self._cache_result(pid, result, key)
             self._data_changed()
             self.update_state()
@@ -1323,6 +1337,18 @@ class SystemAssay(GrowthCache):
                 except (OSError, cv2.error):
                     yield None
 
+        def thin_line_samples():
+            """A few frames across the run, for deciding once whether this plate shows thin background lines."""
+            picks = sorted({round(i * (len(frames) - 1) / max(1, THIN_LINE_SAMPLES - 1))
+                            for i in range(THIN_LINE_SAMPLES)})
+            for i in picks:
+                try:
+                    image = app._analysis_image(frames[i], drift, full=True)
+                except (OSError, cv2.error):
+                    continue
+                if image is not None:
+                    yield image, frames[i].mode
+
         def worker():
             try:
                 reference = full_frames[drift.reference_idx] if drift is not None else frames[0]
@@ -1337,11 +1363,16 @@ class SystemAssay(GrowthCache):
                 else:
                     raise ValueError('The selected frames contain no usable images.')
                 candidates = None if self.is_shoot else {}
+                used = segmentation
+                if not self.is_shoot:
+                    native_scale = max(native.shape[1] / display.shape[1], native.shape[0] / display.shape[0])
+                    used = resolve_thin_lines(segmentation, thin_line_samples(), native_scale)
                 rows, overlays = track_growth(pid, seeds, onsets, measurements, frames, images(), display.shape,
-                                              scale, progress, root_candidates=candidates, segmentation=segmentation)
+                                              scale, progress, root_candidates=candidates, segmentation=used)
                 result = dict(rows=rows, overlays=overlays,
                               root_candidates=candidates,
-                              range=(frames[0].frame_idx, frames[-1].frame_idx), segmentation=segmentation)
+                              range=(frames[0].frame_idx, frames[-1].frame_idx), segmentation=segmentation,
+                              thin_lines_removed=used.get('thin_lines') == THIN_LINES_ON)
             except Exception as error:
                 app.after(0, finish, None, str(error))
             else:
@@ -1571,14 +1602,14 @@ class SystemAssay(GrowthCache):
                 # draw them dashed beside the measured values. With conditions, each gets its own panel.
                 chart = _by_condition(lambda part: assay_chart(
                     assay_tracks(part, metric, night_fills=True), label, mode, groups=groups, scope=scope,
-                    metric=metric, nights=_colour_nights(part, metric, mode)), cohort)
+                    metric=metric, nights=_chart_nights(part)), cohort)
                 chart.savefig(charts/f'{CURVE_CHART_VIEW} for all groups{selection}.png')
                 for group in sorted({r['group'] for r in cohort}):
                     chart = _by_condition(lambda part: assay_chart(
                         assay_tracks(part, metric), label, mode, groups=groups, scope=scope, metric=metric,
                         estimates=assay_crossing_estimates(part, metric), fills=assay_night_fills(part, metric),
                         group=group, mean=assay_tracks(part, metric, night_fills=True),
-                        nights=_colour_nights(part, metric, mode)),
+                        nights=_chart_nights(part)),
                         [r for r in cohort if r['group'] == group])
                     chart.savefig(charts/f'{CURVE_CHART_VIEW} for group {file_name(group)}{selection}.png')
                 # Groups are compared within each condition.
@@ -1621,15 +1652,13 @@ def _by_condition(draw, records, *, share_x=True):
     return condition_panels(parts, lambda condition: draw(parts[condition]), share_x=share_x)
 
 
-def _colour_nights(records, metric, mode):
-    """Night spans to shade on a colour-ratio chart: colour is measured in daylight only.
+def _chart_nights(records):
+    """Night spans to shade on a curve chart.
 
     Since germination each seedling has its own time zero, so only the hours when all of them were in
     the dark are shaded (see night_spans).
     """
-    if metric not in SHOOT_COLOUR_METRICS:
-        return []
-    return night_spans((r['hours_from_reference'], r['mode']) for r in records)
+    return night_spans((r['hours_from_reference'], r.get('mode')) for r in records)
 
 
 def _named_groups(rows):

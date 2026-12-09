@@ -185,7 +185,7 @@ class GerminationBase:
 
         canvas = self._seed_viewer
         pil, sf, pad, crop, self._seed_pan, (rows, cols) = _preview_geometry(
-            base, canvas, self._seed_zoom, self._seed_pan, self._seed_interior.get())
+            base, canvas, self._seed_zoom, self._seed_pan, self._seed_interior.get() and self._view_crop())
         pil = self._seed_preview_detail(pil, f, drift, base.shape, (rows, cols), sf, crop)
         width, height = pil.size
         x_pad, y_pad = pad
@@ -521,8 +521,9 @@ class GerminationBase:
 
     def _germ_view_changed(self):
         preview = self._germ_view.get() == PLATE_VIEW
-        self._seed_interior_btn.configure(state='normal' if preview else 'disabled')
         if preview:
+            if not self._seed_interior_btn.winfo_manager():
+                self._seed_interior_btn.pack(side='left', padx=8)
             if not self._seed_image_controls.winfo_manager():
                 self._seed_image_controls.pack(before=self._seed_show_label, side='left')
             tk.Misc.tkraise(self._seed_viewer)
@@ -885,7 +886,7 @@ class GerminationTab:
         self._seed_play_btn, self._seed_slider, self._seed_speed = self._build_playback(
             controls, self._seed_toggle_play, self._on_seed_slide, frame_number=self._seed_frame_number)
         self._seed_interior = tk.BooleanVar(value=False)
-        self._seed_interior_btn = ttk.Checkbutton(controls, text='Show plate interior only',
+        self._seed_interior_btn = ttk.Checkbutton(controls, text='Cropped view',
                                                 variable=self._seed_interior, command=self._seed_toggle_interior)
         self._seed_interior_btn.pack(side='left', padx=8)
         self._seed_show_label = ttk.Label(bar, text='Show')
@@ -1056,8 +1057,8 @@ class GerminationTab:
         else:
             self._germ_mask_bar.pack_forget()
         if self._germ_view.get() == LIVE_CHART_VIEW:
-            # The frame player drives the live chart, so its controls stay.
-            self._seed_interior_btn.configure(state='disabled')
+            # The frame player drives the live chart, so its controls stay; the live chart has its own framing.
+            self._seed_interior_btn.pack_forget()
             if not self._seed_image_controls.winfo_manager():
                 self._seed_image_controls.pack(before=self._seed_show_label, side='left')
             tk.Misc.tkraise(self._live)
@@ -1105,7 +1106,8 @@ class GerminationTab:
             self._germ_view.set(PLATE_VIEW)
         self._seed_switch_plate()
         pid = self._seed_plate_var.get()
-        if not pid or self.plate_rois.get(pid) or self.plate_seeds.get(pid) or self.inputs_locked():
+        if (not pid or self.plate_rois.get(pid) or self.plate_seeds.get(pid) or self.inputs_locked()
+                or self._carry_groups_to_germination()):
             return
         source = next((other for other, rois in self.plate_rois.items() if rois and other != pid), None)
         rois = source and self._ask_copied_groups(pid, source, self.plate_rois[source])

@@ -18,10 +18,11 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.lines import Line2D
 from PIL import Image, ImageDraw, ImageFont
 
-from spiro_assays_v2 import SELECTED_FRAME, metric_name, night_spans, shade_nights
+from spiro_assays_v2 import SELECTED_FRAME, metric_name
 from spiro_base import BG, FG, GREEN, UI_FONT, playback_delay, plate_labels, rounded_piltk
 from spiro_charts import (CHART_BG, CHART_EDGE, CHART_LEGEND, COLORS, LATERAL_ROOT_COUNT, _chart_foreground, _figure,
-                          file_name, germination_curves, group_colors, value_text)
+                          file_name, germination_curves, group_colors, night_patch, night_spans, shade_nights,
+                          value_text)
 from spiro_combine import ASSAY_FOLDERS, stamped_saves
 from spiro_data import DISPLAY_SCALE
 from spiro_drift import night_grayscale_bgr
@@ -29,6 +30,8 @@ from spiro_growth import SHOOT_COLOUR_METRICS
 
 
 LIVE_CHART_VIEW = 'Live chart'
+# Scale bar lengths, longest first: (cm, label).
+SCALE_BARS = ((1, '1 cm'), (.5, '5 mm'), (.2, '2 mm'), (.1, '1 mm'), (.05, '0.5 mm'), (.02, '0.2 mm'), (.01, '0.1 mm'))
 ALL_GROUPS = 'All groups on this plate'
 CURSOR, DRAW = 'Cursor', 'Draw over time'
 GROUP_ONLY, WHOLE_PLATE = 'Group only', 'Whole plate'
@@ -74,6 +77,8 @@ class _LivePlateBase:
         # A scale bar needs a calibration.
         self.px_per_cm = float(scale) if scale and np.isfinite(scale) and scale > 0 else None
         self.crop = self._group_box() if group != ALL_GROUPS and cropped else None
+        # The whole plate is shown within the experiment's crop (Preparation tab), when one is set.
+        self.plate_crop = app._crop_roi() if self.crop is None else None
         self.view = 1.0, (0.5, 0.5)       # zoom, and the centre of the view as fractions of the image
         self.box = None                   # where the plate image sits in a rendered frame
         self._images = OrderedDict()
@@ -143,6 +148,10 @@ class _LivePlateBase:
             x0, y0, x1, y1 = (v * per_preview for v in self.crop)
             x0, y0 = max(0, x0), max(0, y0)
             x1, y1 = min(width, max(x0 + 1, x1)), min(height, max(y0 + 1, y1))
+        elif self.plate_crop is not None:
+            fx0, fy0, fx1, fy1 = self.plate_crop
+            x0, y0, x1, y1 = fx0 * width, fy0 * height, max(fx0 * width + 1, fx1 * width), \
+                max(fy0 * height + 1, fy1 * height)
         if zoom > 1:
             w, h = (x1 - x0) / zoom, (y1 - y0) / zoom
             x0, y0 = x0 + cx * (x1 - x0) - w / 2, y0 + cy * (y1 - y0) - h / 2
@@ -166,7 +175,7 @@ class _LivePlateBase:
         canvas.paste(pil, (PAD, top))
         self.box = PAD, top, PAD + pil.width, top + pil.height
         bar = None
-        if (self.crop is not None or zoom > 1) and self.px_per_cm:
+        if (self.crop is not None or self.plate_crop is not None or zoom > 1) and self.px_per_cm:
             bar = self.px_per_cm * scale * (1.0 if full else DISPLAY_SCALE)
         self._footer(canvas, frame, bar, PAD, top + pil.height, PAD + pil.width)
         return canvas
@@ -185,18 +194,40 @@ class _LivePlateBase:
             draw.text((x0 + 4, y0 + 3), str(roi.get('name', '')), fill=color, font=_font(13),
                       stroke_width=2, stroke_fill='#000000')
 
-    def _footer(self, canvas, frame, bar_px, left, image_bottom, right):
-        """Frame time on the left and, for a cropped group, a 1 cm scale bar on the right, under the image."""
+    @staticmethod
+    def _seed_marker(draw, pil, point, preview_scale, seed, radius, ring, number_color, width):
+        """A seed's ring with its number above it, the same in every live chart."""
+        x, y = point(float(seed['cx']), float(seed['cy']))
+        if not (0 <= x < pil.width and 0 <= y < pil.height):
+            return
+        draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=ring, width=width)
+        draw.text((x, y - radius - 3), str(seed.get('group_num', seed['id'])), fill=number_color,
+                  font=_font(max(11, min(18, round(9 * preview_scale)))), anchor='ms',
+                  stroke_width=2, stroke_fill='#000000')
+
+    def _footer(self, canvas, frame, cm_px, left, image_bottom, right):
+        """Frame time on the left and, for a cropped or zoomed group, a scale bar on the right, under the image.
+
+        The bar takes the longest round length (1 cm, 5 mm, 2 mm, 1 mm …) that fits beside the frame
+        time and spans at most a third of the image, so it stays short at any zoom.
+        """
         draw = ImageDraw.Draw(canvas)
         font = _font(15)
         middle = image_bottom + (HEIGHT - image_bottom) // 2
-        draw.text((left, middle), f'Frame {frame.frame_idx + 1} · {frame.elapsed_h:.1f} h', fill='#dddddd',
-                  font=font, anchor='lm')
-        if bar_px and 4 <= bar_px <= right - left:
-            x1 = right
-            x0 = x1 - bar_px
-            draw.rectangle((x0, middle - 2, x1, middle + 2), fill='#ffffff')
-            draw.text((x0 - 8, middle), '1 cm', fill='#ffffff', font=font, anchor='rm')
+        text = f'Frame {frame.frame_idx + 1} · {frame.elapsed_h:.1f} h'
+        draw.text((left, middle), text, fill='#dddddd', font=font, anchor='lm')
+        if not cm_px:
+            return
+        room = right - (left + draw.textlength(text, font=font) + 24)
+        for cm, label in SCALE_BARS:
+            bar = cm * cm_px
+            if bar <= min(room - draw.textlength(label, font=font) - 8, (right - left) / 3):
+                break
+        else:
+            return
+        if bar >= 4:
+            draw.rectangle((right - bar, middle - 2, right, middle + 2), fill='#ffffff')
+            draw.text((right - bar - 8, middle), label, fill='#ffffff', font=font, anchor='rm')
 
     # ── chart ─────────────────────────────────────────────────────────
     def _limits(self):
@@ -215,7 +246,12 @@ class _LivePlateBase:
         fig.set_size_inches(7.2, HEIGHT / 120)
         fig.set_dpi(120)
         xlim = self._limits()
+        # Grey bands mark the nights, explained in the legend.
+        nights = night_spans((self.time_of(i), frame.mode) for i, frame in enumerate(self.frames))
+        shade_nights(ax, nights)
         lines, handles = self._plot(ax)
+        if nights:
+            handles.append(night_patch())
         ax.set_xlim(xlim)
         if len(handles) > 1:
             # Outside the plot, so the drawing curves never pass under it.
@@ -333,17 +369,11 @@ class LivePlate(_LivePlateBase):
         draw = ImageDraw.Draw(pil)
         self._draw_rois(draw, point)
         radius = min(28.0, max(5.0, 10 * preview_scale))
-        number_font = _font(max(11, min(18, round(radius * 0.9))))
         for seed in self.seeds:
-            x, y = point(float(seed['cx']), float(seed['cy']))
-            if not (0 <= x < pil.width and 0 <= y < pil.height):
-                continue
             done = self.germinated(seed, idx)
             # Red until the seed germinates, then green, whatever its group's colour.
-            color = GREEN if done else NOT_GERMINATED
-            draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=color, width=2 if done else 1)
-            draw.text((x, y - radius - 3), str(seed.get('group_num', seed['id'])), fill='#ffffff',
-                      font=number_font, anchor='ms', stroke_width=2, stroke_fill='#000000')
+            self._seed_marker(draw, pil, point, preview_scale, seed, radius, GREEN if done else NOT_GERMINATED,
+                              '#ffffff', 2 if done else 1)
 
     def _plot(self, ax):
         lines, handles = [], []
@@ -373,7 +403,7 @@ class GrowthLivePlate(_LivePlateBase):
     With all groups the chart shows group means; with one group, each seedling.
     """
 
-    def __init__(self, pane, pid, group, cropped, trimmed, night_grey, metric):
+    def __init__(self, pane, pid, group, cropped, trimmed, night_grey, metric, show_masks=True):
         self.pid, self.metric = pid, metric
         self.frames = list(pane.frames(pid))
         result = pane.results.get(pid) if pane.current(pid) else None
@@ -382,7 +412,8 @@ class GrowthLivePlate(_LivePlateBase):
         if trimmed and tracked and tracked[-1] < len(self.frames):
             self.span = tracked[0], tracked[-1]
         self.overlays = result['overlays'] if result else {}
-        self.layers = {layer: color for layer, (_, color) in pane.layers.items() if pane.visible[layer].get()}
+        self.layers = ({layer: color for layer, (_, color) in pane.layers.items() if pane.visible[layer].get()}
+                       if show_masks else {})
         self.rois = [dict(roi) for roi in pane.get_groups(pid)]
         seeds = pane._assign_seeds(pane.seeds(pid), self.rois)
         self.seeds = seeds if group == ALL_GROUPS else [s for s in seeds if self._group_of(s) == group]
@@ -392,10 +423,12 @@ class GrowthLivePlate(_LivePlateBase):
         self.zero = self.frames[reference - 1].elapsed_h if inside else 0.0
         label = pane.metrics[metric]
         name = metric_name(label)
-        self.title = (f'{name} on {pid} · Group means' if group == ALL_GROUPS
-                      else f'{name} · {group} ({pid}) · Individual seedlings')
+        # The same title as the germination live chart; the y axis says when the lines are group means.
+        self.title = f'{name} on {pid}' if group == ALL_GROUPS else f'{name} · {group} ({pid})'
         if metric == LATERAL_ROOT_COUNT and group == ALL_GROUPS:
             label = 'Mean lateral roots per seedling'
+        elif group == ALL_GROUPS:
+            label = f'{label}, group mean'
         self.ylabel = label
         self.xlabel = f'Hours since frame {reference}' if inside else 'Elapsed time (h)'
         self.empty_text = 'Track this plate to see the curves'
@@ -479,23 +512,15 @@ class GrowthLivePlate(_LivePlateBase):
                     if layer == 'shoot':
                         points.append(points[0])
                     draw.line(points, fill=color, width=width, joint='curve')
-        number_font = _font(max(11, min(18, round(7 * preview_scale))))
+        # A small ring, so it does not hide the start of the root; its colour matches the seedling's line.
         radius = max(3.0, min(8.0, 3 * preview_scale))
         for seed in self.seeds:
-            x, y = point(float(seed['cx']), float(seed['cy']))
-            if not (0 <= x < pil.width and 0 <= y < pil.height):
-                continue
             color = self.ring.get(seed['id'], '#cccccc')
-            draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=color, width=1)
-            draw.text((x, y - radius - 3), str(seed.get('group_num', seed['id'])), fill=color,
-                      font=number_font, anchor='ms', stroke_width=2, stroke_fill='#000000')
+            self._seed_marker(draw, pil, point, preview_scale, seed, radius, color, color, 1)
 
     def _plot(self, ax):
         lines, handles = [], []
         discrete = self.metric == LATERAL_ROOT_COUNT and self.group != ALL_GROUPS
-        if self.metric in SHOOT_COLOUR_METRICS:
-            # Colour is measured in daylight only: grey bands mark the nights.
-            shade_nights(ax, night_spans((self.time_of(i), frame.mode) for i, frame in enumerate(self.frames)))
         for label, color, x, y in self.lines:
             lines += ax.plot(x, y, color=color, linewidth=1.8 if len(self.lines) == 1 else 1.2,
                              drawstyle='steps-post' if discrete else 'default')
@@ -550,7 +575,7 @@ class _Host:
 
 class GerminationHost(_Host):
     """Connects a LivePanel to the germination tab."""
-    assay, metrics, night_box = 'germination', None, True
+    assay, metrics, masks = 'germination', None, None
 
     def __init__(self, app):
         self.app = app
@@ -606,12 +631,13 @@ class GerminationHost(_Host):
 
 class GrowthHost(_Host):
     """Connects a LivePanel to a root or shoot tab (a SystemAssay)."""
-    night_box = False       # the tab's own Night in greyscale box stays visible above the live chart
 
     def __init__(self, pane):
         self.pane, self.app = pane, pane.app
         self.assay = 'shoot' if pane.is_shoot else 'root'
         self.metrics = pane.metrics
+        # The traces on the live chart: the mask layers ticked in the Plate view, or none.
+        self.masks = tk.BooleanVar(value=True)
 
     @property
     def slider(self):
@@ -654,11 +680,11 @@ class GrowthHost(_Host):
     def extra(self):
         # Which mask layers are shown, and the time reference: a change makes a new chart.
         pane = self.pane
-        return (tuple(sorted(layer for layer, shown in pane.visible.items() if shown.get())),
+        return (bool(self.masks.get()), tuple(sorted(layer for layer, shown in pane.visible.items() if shown.get())),
                 pane._time_settings(pane.pid)[1] if pane.pid else None)
 
-    def plate(self, pid, group, cropped, trimmed, night, metric, *_extra):
-        return GrowthLivePlate(self.pane, pid, group, cropped, trimmed, night, metric)
+    def plate(self, pid, group, cropped, trimmed, night, metric, masks, *_extra):
+        return GrowthLivePlate(self.pane, pid, group, cropped, trimmed, night, metric, masks)
 
     def empty_note(self):
         return f'Track the {self.assay} system on this plate to see the curves.'
@@ -684,16 +710,16 @@ class LivePanel(ttk.Frame):
             labels = tuple(self.host.metrics.values())
             self.metric.set(labels[0])
             self._choice(controls, 'Measurement', self.metric, labels, 24)
-        self.framing = tk.StringVar(value=GROUP_ONLY)
-        self.framing_combo = self._choice(controls, 'Image', self.framing, (GROUP_ONLY, WHOLE_PLATE), 12)
         self.span = tk.StringVar(value=ANALYSED_RANGE)
         self._choice(controls, 'X axis', self.span, (ANALYSED_RANGE, WHOLE_TIMELAPSE), 15)
         self.style = tk.StringVar(value=CURSOR)
         self._choice(controls, 'Style', self.style, (CURSOR, DRAW), 14)
-        if self.host.night_box:
-            # The tab's own setting, so the plate preview and the live chart agree.
-            ttk.Checkbutton(controls, text='Night in greyscale', variable=self.host.night(),
+        if self.host.masks is not None:
+            ttk.Checkbutton(controls, text='Show masks', variable=self.host.masks,
                             command=self.render).pack(side='left', padx=(12, 0))
+        # The tab's own setting, so the plate preview and the live chart agree.
+        ttk.Checkbutton(controls, text='Night in greyscale', variable=self.host.night(),
+                        command=self.render).pack(side='left', padx=(12, 0))
         self.export_button = ttk.Button(controls, text='Export GIF / MP4…', command=self.export)
         self.export_button.pack(side='left', padx=(12, 0))
         self.note = tk.StringVar()
@@ -740,10 +766,11 @@ class LivePanel(ttk.Frame):
 
     def _settings(self):
         """What the next live plate is made with: the viewer and the export use the same."""
+        # One group is shown cropped to it; all groups within the experiment's crop, which ends the tuple.
         group = self.group.get()
-        return (self.host.pid(), group, group != ALL_GROUPS and self.framing.get() == GROUP_ONLY,
+        return (self.host.pid(), group, group != ALL_GROUPS,
                 self.span.get() == ANALYSED_RANGE, bool(self.host.night().get()), self._metric_key(),
-                *self.host.extra())
+                *self.host.extra(), self.app._crop_roi())
 
     def render(self):
         canvas = self.canvas
@@ -761,8 +788,6 @@ class LivePanel(ttk.Frame):
         self.group_combo.configure(values=(ALL_GROUPS, *groups))
         if self.group.get() not in groups:
             self.group.set(ALL_GROUPS)
-        # Showing the whole plate or one group only matters when one group is chosen.
-        self.framing_combo.configure(state='disabled' if self.group.get() == ALL_GROUPS else 'readonly')
         settings = self._settings()
         if settings[:3] != self._framed:
             # Another plate, group or image: start from all of it.

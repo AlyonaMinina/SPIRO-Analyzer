@@ -665,14 +665,21 @@ def apply_spiro_theme(root):
     root.option_add('*insertBackground', SPIRO_G)
 
 
-def _plate_interior(shape):
-    """Fixed plate inset in preview pixels, independent of frame and warp."""
+PLATE_INTERIOR = (0.17, 0.085, 0.80, 0.86)     # x0, y0, x1, y1 as fractions of the frame
+
+
+def _plate_interior(shape, roi=None):
+    """The plate inset in pixels of an image of this shape: the experiment's crop (x0, y0, x1, y1 as
+    fractions of the frame) when one is given, otherwise a fixed inset, independent of frame and warp."""
     h, w = shape[:2]
-    return slice(round(h * 0.085), round(h * 0.86)), slice(round(w * 0.17), round(w * 0.80))
+    x0, y0, x1, y1 = roi or PLATE_INTERIOR
+    return slice(round(h * y0), round(h * y1)), slice(round(w * x0), round(w * x1))
 
 def _preview_geometry(image, canvas, zoom, pan, interior):
+    """interior: False for the whole frame, True for the fixed plate inset, or a crop (x0, y0, x1, y1)."""
     h, w = image.shape[:2]
-    rows, cols = _plate_interior(image.shape) if interior else (slice(0, h), slice(0, w))
+    roi = interior if isinstance(interior, tuple) else None
+    rows, cols = _plate_interior(image.shape, roi) if interior else (slice(0, h), slice(0, w))
     cropped = image[rows, cols]
     if not cropped.size:
         rows, cols, cropped = slice(0, h), slice(0, w), image

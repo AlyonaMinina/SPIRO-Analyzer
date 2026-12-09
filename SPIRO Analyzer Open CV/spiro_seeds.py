@@ -184,6 +184,11 @@ BARE_ANCHOR_ROW = 12
 SHOOT_SPECK_PX = 4
 # LAB lightness: marks this much darker than the plate around them are ink (plants and seeds: at most ~10 darker).
 INK_DARKNESS = 40
+# LAB b (warmth): seed and leaf colour. A seed blob also counts as seed-coloured this much warmer than the plate
+# around it, so seeds in a cooler-lit part of the image (warmest pixels ~133-138 on a 116 plate) are kept.
+# Lid ridges and scratches there stay below +8.
+TISSUE_WARMTH = 134
+SEED_WARMER_THAN_PLATE = 12
 
 
 def _stem_tops(plant, green, rows, cols, depth=6, widest=8, apart=4):
@@ -259,14 +264,17 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
     plant = contrast > center + max(4.0, 4 * noise)
     green = np.zeros_like(plant)
     tissue = np.zeros_like(plant)
+    seed_tissue = np.zeros_like(plant)
     if mode != 'night':
         blue, grn, red = [c.astype(np.int16) for c in cv2.split(crop)]
         green = (grn - red >= 3) & (grn - blue >= 9)
-        tissue = green | (warm >= 134)
+        tissue = green | (warm >= TISSUE_WARMTH)
+        seed_tissue = tissue | (warm >= float(np.median(warm)) + SEED_WARMER_THAN_PLATE)
         plant |= green
     plant = cv2.morphologyEx(plant.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(plant)
     colored = np.bincount(labels[tissue], minlength=count) >= 4
+    seed_colored = np.bincount(labels[seed_tissue], minlength=count) >= 4
     leaves = cv2.morphologyEx(tissue.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
     lefts, tops_, widths, heights, areas = stats.T
     root_like = (heights >= 12) & (widths <= heights) & (areas >= 1.3 * heights)
@@ -275,6 +283,7 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
     sides = ((lefts == 0).astype(int) + (tops_ == 0) + (lefts + widths == plant.shape[1])
              + (tops_ + heights == plant.shape[0]))
     colored &= sides < 2
+    seed_colored &= sides < 2
     root_like &= sides < 2
     # Pen marks on the plate: the clear plate between dark strokes stands out against a background darkened by
     # the ink and looks like a pale upright structure. Plants are at most slightly darker than the plate nearby.
@@ -284,6 +293,7 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
     inked = np.bincount(labels[near_ink], minlength=count) >= 4
     inked[0] = False
     colored &= ~inked
+    seed_colored &= ~inked
     root_like &= ~inked
     # A compact daytime anchor needs seed or shoot colour. Pale seedlings can
     # still be located by a substantial descending root.
@@ -313,7 +323,7 @@ def detect_seedlings_in_roi(img: np.ndarray, roi: Tuple, mode: str = 'day') -> L
         if not (0 <= sy < plant.shape[0] and 0 <= sx < plant.shape[1]):
             continue
         index = labels[sy, sx]
-        if index and (colored[index] or root_like[index]
+        if index and (seed_colored[index] or root_like[index]
                       or (mode == 'night' and seed['area_px'] >= 12)):
             # A seed sits on its own root, so a stem leads up to it. A compact blob that no stem
             # leads to, in a plant with stems, is a cotyledon: the stems anchor that plant.

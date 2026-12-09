@@ -158,6 +158,50 @@ def _legend(ax, **options):
         return legend
 
 
+# Nights are darker than day on the dark chart, and light grey on white exports.
+NIGHT_SHADE = dict(color='#000000', alpha=.35, linewidth=0, zorder=0)
+NIGHT_SHADE_PRINT = dict(color='#8c8c8c', alpha=.16, linewidth=0, zorder=0)
+NIGHT_BIN_H = .25
+NIGHT_LABEL = 'Night'
+
+
+def night_spans(samples):
+    """(start, end) hours of the nights, from (hour, 'day' or 'night') samples of one time axis.
+
+    Samples within the same quarter hour count as one moment, so plates imaged seconds apart and
+    seedlings timed from their own germination line up. A moment is night only when every sample there
+    is a night frame: on a since-germination axis, only where all the seedlings shown were in the dark.
+    Each span reaches halfway to the neighbouring day moments.
+    """
+    modes = {}
+    for hour, mode in samples:
+        if hour is not None and np.isfinite(hour):
+            modes.setdefault(round(float(hour) / NIGHT_BIN_H) * NIGHT_BIN_H, set()).add(mode)
+    hours = sorted(modes)
+    night = [modes[h] == {'night'} for h in hours]
+    spans, start = [], None
+    for i, hour in enumerate(hours):
+        if night[i] and start is None:
+            start = (hours[i - 1] + hour) / 2 if i else hour
+        if start is not None and (i + 1 == len(hours) or not night[i + 1]):
+            spans.append((start, (hour + hours[i + 1]) / 2 if i + 1 < len(hours) else hour))
+            start = None
+    return spans
+
+
+def night_patch():
+    """The legend entry for the shaded nights, for legends built from their own handles."""
+    shade = NIGHT_SHADE_PRINT if _WHITE_EXPORT.get() else NIGHT_SHADE
+    return Patch(facecolor=shade['color'], alpha=shade['alpha'], edgecolor='none', label=NIGHT_LABEL)
+
+
+def shade_nights(ax, spans):
+    """Shade the nights; the first band carries the legend entry, so legends drawn from the plot list it."""
+    shade = NIGHT_SHADE_PRINT if _WHITE_EXPORT.get() else NIGHT_SHADE
+    for index, (start, end) in enumerate(spans):
+        ax.axvspan(start, end, label=None if index else NIGHT_LABEL, **shade)
+
+
 def condition_name(condition):
     return condition or NO_CONDITION
 
@@ -395,6 +439,9 @@ def germination_figure(seeds_by_plate, germination, measurements, plate_id=None,
     else:
         title = f'Germination on {plate_id}' if plate_id else 'Germination for all groups'
     fig, ax = _figure(title, 'Germinated (%)', 'Elapsed time (h)')
+    shade_nights(ax, night_spans((m.elapsed_h, m.mode)
+                                 for pid, series in measurements.items() if plate_id is None or pid == plate_id
+                                 for seed_series in series.values() for m in seed_series))
     palette = colors or group_colors(seed.get('genotype') or 'Unassigned'
                                      for seeds in seeds_by_plate.values() for seed in seeds)
     first = min(x[0] for x, _, _ in curves.values())
