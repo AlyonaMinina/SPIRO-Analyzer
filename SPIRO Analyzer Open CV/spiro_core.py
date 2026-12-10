@@ -69,6 +69,8 @@ class SpiroBase(PreparationBase, GerminationBase, StorageBase, tk.Tk):
         self._assay_save_jobs = {}
         self._assay_save_queue = {}
         self._closing = False
+        self._germ_files = {}           # plate -> the file beside the session holding its germination results
+        self._germ_file_writes = set()  # those files still being written
         self._loading_experiment = False
         self._scale_request = None
 

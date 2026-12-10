@@ -15,9 +15,9 @@ GROWTH_LIVE = (
     'in the germination tab, with Measurement to choose what is plotted and Show masks to draw the traces (the '
     'layers ticked in the Plate view). All groups shows group means on the plate. One group shows each '
     'seedling, with the image cropped to the group and each marker in the colour of its line. The time axis '
-    'counts hours since the selected frame, so one cursor marks the frame for every seedling. X axis chooses '
-    'the time range. Style shows the complete curves with a moving cursor (Cursor) or draws them as the '
-    'frames play (Draw over time). Export GIF / MP4 saves what the view shows.',
+    'counts hours since the selected frame, so one cursor marks the frame for every seedling; the chart covers '
+    'the analysed frames. Style shows the complete curves with a moving cursor (Cursor) or draws them as the '
+    'frames play (Draw over time). Export GIF / MP4, under the image, saves what the view shows.',
 )
 
 GROWTH_SAVED = (
@@ -130,9 +130,9 @@ INFO_TOPICS = {
         ('Live chart',
          'Plays the plate beside the germination curve; the frame slider moves both. Seeds are ringed in red '
          'until they germinate and in green from the germination frame on. Group chooses the seeds, and one group '
-         'is shown cropped to it. X axis chooses the time range. Style shows the complete curves with a moving '
-         'cursor (Cursor) or draws them as the frames play (Draw over time). Nights are shaded grey. '
-         'Export GIF / MP4 saves what the view shows.'),
+         'is shown cropped to it. The chart covers the analysed frames. Style shows the complete curves with a '
+         'moving cursor (Cursor) or draws them as the frames play (Draw over time). Nights are shaded grey. '
+         'Export GIF / MP4, under the image, saves what the view shows.'),
         ('Final germination',
          'Final germination is the percentage of analyzed seeds that germinated by the end of the time-lapse: '
          'germinated seeds divided by seeds analyzed. It measures how many seeds germinate. The T50 file lists it '
@@ -178,10 +178,19 @@ INFO_TOPICS = {
          'Select a plate and frame range and set the test groups. Tracking can use seed positions from the '
          'germination assay or find seedling anchors in the selected groups: each seed, or for seedlings '
          'past germination each stem where it leaves the leaves, also when the leaves of neighbours touch. '
-         'Pen marks on the plate are not taken for seedlings. Preview segmentation on the current '
-         'frame to compare settings such as Local median and Rolling ball before running tracking. The '
-         'Segmentation settings show the few settings most images need; the others are in the collapsed '
-         'Advanced settings section, which is marked (changed) when any of them differs from its default.'),
+         'Pen marks on the plate are not taken for seedlings.'),
+        ('Detect and review seedlings',
+         'Where tracking starts on each seedling: the seed, or where the root meets the shoot. Detect seedlings '
+         'finds them in the first day frame of the range (night frames show no colour), or takes them over '
+         'from the other growth tab when it starts at the same frame. In the Plate view, click a seedling to '
+         'remove it and right-click to add one. Reviewed points are kept until you detect again or redraw the '
+         'groups. Plates with germination results start from their germination seeds, reviewed in Seed '
+         'germination.'),
+        ('Segmentation settings (optional)',
+         'The defaults suit most plates; change them only when a result looks wrong. Preview segmentation on '
+         'the current frame to compare settings such as Local median and Rolling ball, then track again. The '
+         'step shows the few settings most images need; the others are in the collapsed Advanced settings '
+         'section, which is marked (changed) when any of them differs from its default.'),
         ('How roots are quantified',
          'SPIRO traces the main root from the root/shoot border. In daylight images it follows the stem down '
          'from the leaves and places the border where three cues agree best: the green-yellow hypocotyl turns '
@@ -295,8 +304,9 @@ INFO_TOPICS = {
     ),
     'Shoot system growth': (
         ('Track the whole shoot',
-         'Select a plate, frame range and test groups. Use the shoot outline in the preview to review '
-         'segmentation. The shoot includes the hypocotyl and ends at the root/shoot border, where the '
+         'Select a plate, frame range and test groups, and review the seedlings as in Root system growth '
+         '(Detect and review seedlings). Use the shoot outline in the preview to review segmentation; '
+         'Segmentation settings, the last step, are optional. The shoot includes the hypocotyl and ends at the root/shoot border, where the '
          'green-yellow hypocotyl turns into the white root (see Root system growth). '
          'SPIRO counts the pixels in the shoot mask and converts them to projected area in µm². '
          'A change in leaf angle or overlap can change the visible area. Night area estimates can use recent '

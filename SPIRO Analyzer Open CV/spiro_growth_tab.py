@@ -31,7 +31,7 @@ from spiro_widgets import (GroupEditor, ROOT_SETTINGS, SHOOT_SETTINGS, SaveIndic
 from tkinter import messagebox, ttk
 
 
-ROOT_ANCHOR_DETECTOR_VERSION = 9   # 9: seed colour judged against the plate around it; 8: no stemless seed blobs away from the seedling row; 7: no anchors beside pen marks; 6: shoot specks on a root don't pull the anchor down
+ROOT_ANCHOR_DETECTOR_VERSION = 10  # 10: found in a day frame; 9: seed colour judged against the plate around it; 8: no stemless seed blobs away from the seedling row; 7: no anchors beside pen marks; 6: shoot specks on a root don't pull the anchor down
 
 
 def _full_resolution_view(full, display_shape, interior, scale, crop, size):
@@ -108,6 +108,18 @@ class SystemAssay(GrowthCache):
             app._build_frame_range(timing, self.range_changed))
         controls.pack(fill='x')
 
+        # Where tracking starts on each seedling: the seed, or where the root meets the shoot. Detected on the
+        # first day frame of the range, taken over from the other growth tab when it starts at the same frame,
+        # and corrected by hand in the Plate view.
+        review = sidebar.step('Detect and review seedlings')
+        self.detect_button = RoundedButton(review, text='Detect seedlings', primary=True, bg=PANEL,
+                                           command=self.detect_seedlings)
+        self.detect_button.pack(fill='x')
+        self.seedling_note = tk.StringVar()
+        ttk.Label(review, textvariable=self.seedling_note, style='Sidebar.TLabel', wraplength=255,
+                  justify='left').pack(anchor='w', pady=(8, 0))
+        self._press, self._dragged = None, False
+
         normalization = sidebar.step('Normalize growth to')
         self.mode = tk.StringVar(value=SELECTED_FRAME)
         self.since_germ = ttk.Radiobutton(normalization, text='Germination event', variable=self.mode,
@@ -135,12 +147,7 @@ class SystemAssay(GrowthCache):
         self.time_note = tk.StringVar()
         ttk.Label(normalization, textvariable=self.time_note, style='Sidebar.TLabel',
                   wraplength=255, justify='left').pack(anchor='w')
-        self.segmentation = SegmentationSettings(
-            sidebar.step('Segmentation settings'), SHOOT_SETTINGS if self.is_shoot else ROOT_SETTINGS,
-            GROWTH_SEGMENTATION_DEFAULTS if self.is_shoot else ROOT_SEGMENTATION_DEFAULTS,
-            self.segmentation_changed, self.preview_segmentation,
-            on_load=self.load_settings)
-        title = 'Track shoot systems' if self.is_shoot else 'Track root systems'
+        title ='Track shoot systems' if self.is_shoot else 'Track root systems'
         tracking = sidebar.step(title)
         self.save_masks = tk.BooleanVar(value=False)
         ttk.Checkbutton(tracking, text='Save masks for debugging', variable=self.save_masks,
@@ -171,41 +178,56 @@ class SystemAssay(GrowthCache):
             self.total_options.append(fill)
         self.save_button = ttk.Button(tracking, text='Save results', command=self.export)
         self.save_button.pack(anchor='w')
+        # Last: the defaults suit most plates, so these are for when a result looks wrong.
+        self.segmentation = SegmentationSettings(
+            sidebar.step('Segmentation settings (optional)'), SHOOT_SETTINGS if self.is_shoot else ROOT_SETTINGS,
+            GROWTH_SEGMENTATION_DEFAULTS if self.is_shoot else ROOT_SEGMENTATION_DEFAULTS,
+            self.segmentation_changed, self.preview_segmentation,
+            on_load=self.load_settings)
 
         preview = ttk.Frame(pane, padding=(4, 4))
         pane.add(preview, weight=1)
         self.hint = tk.StringVar()
-        ttk.Label(preview, textvariable=self.hint, foreground=HINT).pack(anchor='center')
+        # Below the image, so the controls above it stay uncluttered.
+        ttk.Label(preview, textvariable=self.hint, foreground=HINT, font=UI_FONT_SM).pack(side='bottom', pady=(4, 0))
+        # Two centred rows: what is shown (with the chart's or live chart's choices), then the frame player.
         bar = ttk.Frame(preview)
         bar.pack(pady=(4, 0))
-        self.playback = ttk.Frame(bar)
+        top = ttk.Frame(bar)
+        top.pack(anchor='center')
+        player = ttk.Frame(bar)
+        player.pack(anchor='center', pady=(4, 0))
+        self.playback = ttk.Frame(player)
         self.playback.pack(side='left')
         self.frame_number = tk.StringVar(value='—')
         self.play, self.slider, self.speed = app._build_playback(
             self.playback, self.toggle_play, self.slide, frame_number=self.frame_number,
             frame_width=150, speed_width=53)
-        self.interior = tk.BooleanVar(value=False)
-        self.interior_btn = ttk.Checkbutton(self.playback, text='Cropped view', variable=self.interior,
-                                            command=self.reset_zoom)
-        self.interior_btn.pack(side='left', padx=5)
         self.view = tk.StringVar(value=PLATE_VIEW)
         views = (PLATE_VIEW, SAMPLE_LIST_VIEW, CURVE_CHART_VIEW, BAR_CHART_VIEW, LIVE_CHART_VIEW)
-        self.view_combo = ttk.Combobox(bar, textvariable=self.view, width=18, state='readonly',
+        ttk.Label(top, text='Show').pack(side='left', padx=(0, 4))
+        self.view_combo = ttk.Combobox(top, textvariable=self.view, width=18, state='readonly',
                                        values=views, font=UI_FONT)
-        self.view_combo.pack(side='left', padx=6)
+        self.view_combo.pack(side='left', padx=(0, 6))
         self.view_combo.bind('<<ComboboxSelected>>', self.view_changed)
         # What the sample list and charts cover: the experiment, one plate, or one group on a plate.
-        self.scope_box = ttk.Frame(bar)
+        self.scope_box = ttk.Frame(top)
         ttk.Label(self.scope_box, text='for').pack(side='left', padx=(0, 4))
         self.scope = ScopeChooser(self.scope_box, self._scope_plates, self.render)
         self.scope.pack(side='left', padx=(0, 6))
         labels = tuple(metrics.values())
         self.metric = tk.StringVar(value=labels[0])
-        self.metric_combo = ttk.Combobox(bar, textvariable=self.metric, values=labels, width=28,
+        self.metric_combo = ttk.Combobox(top, textvariable=self.metric, values=labels, width=28,
                                          state='readonly', font=UI_FONT)
+        # Filled by the live chart; shown with it.
+        self.live_top, self.live_options = ttk.Frame(top), ttk.Frame(player)
         self.metric_combo.bind('<<ComboboxSelected>>', lambda _e: self.render())
         self.legend = ttk.Frame(preview)
         self.legend.pack(anchor='center', pady=4)
+        # Shared with the live chart, so both views agree.
+        self.show_masks = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.legend, text='Show masks', variable=self.show_masks,
+                        command=self.render).pack(side='left', padx=(2, 8))
         self.visible = {}
         self._swatches = []
         for key, (title, color) in layers.items():
@@ -220,16 +242,21 @@ class SystemAssay(GrowthCache):
         self.full_resolution = tk.BooleanVar(value=False)
         ttk.Checkbutton(self.legend, text='Full resolution', variable=self.full_resolution,
                         command=self.render).pack(side='left', padx=(6, 2))
+        self.interior = tk.BooleanVar(value=False)
+        self.interior_btn = ttk.Checkbutton(self.legend, text='Cropped view', variable=self.interior,
+                                            command=self.reset_zoom)
+        self.interior_btn.pack(side='left', padx=(6, 2))
         self.canvas = tk.Canvas(preview, bg=BG, highlightthickness=0)
         self.canvas.pack(fill='both', expand=True)
         self.canvas.bind('<Configure>', lambda _e: self.render())
         self.canvas.bind('<ButtonPress-1>', self.press)
         self.canvas.bind('<B1-Motion>', self.drag)
         self.canvas.bind('<ButtonRelease-1>', self.release)
+        self.canvas.bind('<Button-3>', self.add_seedling)
         for event in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
             self.canvas.bind(event, self.scroll)
         # Shown in place of the canvas for the Live chart view.
-        self.live = LivePanel(preview, app, GrowthHost(self))
+        self.live = LivePanel(preview, app, GrowthHost(self), top=self.live_top, options=self.live_options)
         self._build_measurement_review(preview)
 
     def _build_measurement_review(self, parent):
@@ -514,6 +541,7 @@ class SystemAssay(GrowthCache):
         maximum = max(1, frame_count)
         self.plate_combo.configure(state='disabled' if busy else 'readonly')
         self.run_button.configure(command=None if busy else self.run)
+        self.detect_button.configure(command=None if busy else self.detect_seedlings)
         self.range_toggle.configure(state='disabled' if busy else 'normal')
         for field in self.range_fields:
             field.configure(to=maximum, state='normal' if self.subset.get() and not busy else 'disabled')
@@ -810,7 +838,11 @@ class SystemAssay(GrowthCache):
         self.app._autosave_session()
 
     def _find_anchors(self, frames, groups, drift, existing=()):
-        for frame in frames:
+        # Seedlings are told apart from the plate by colour as well as shape. Night frames have no colour, and in
+        # them the plate rim, the agar edge and the group borders were taken for seedlings, so the first day frame
+        # is searched (tracking still starts at the first frame); night frames only when the range has no day.
+        ordered = [f for f in frames if f.mode != 'night'] + [f for f in frames if f.mode == 'night']
+        for frame in ordered:
             try:
                 image = self.app._analysis_image(frame, drift)
             except (OSError, cv2.error):
@@ -880,16 +912,155 @@ class SystemAssay(GrowthCache):
     def press(self, event):
         if self.app.inputs_locked() or self.geometry is None:
             return
+        # A drag edits the groups; a click without moving removes the seedling under it (on release).
+        self._press, self._dragged = (event.x, event.y), False
         if self.group_editor.edit.get():
             self.group_editor.begin(self.point(event), self.geometry[0])
 
+    def _moved(self, event):
+        return max(abs(event.x - self._press[0]), abs(event.y - self._press[1])) >= 3
+
     def drag(self, event):
-        if self.geometry:
-            self.group_editor.move(self.point(event, True), self.image_size, self.to_canvas)
+        if self.geometry and self._press is not None:
+            self._dragged |= self._moved(event)
+            if self._dragged:
+                self.group_editor.move(self.point(event, True), self.image_size, self.to_canvas)
 
     def release(self, event):
-        if self.geometry:
+        if self._press is None:
+            return
+        dragged = self._dragged or self._moved(event)
+        self._press = None
+        if not self.geometry:
+            return
+        if dragged or not self.seedlings_editable():
             self.group_editor.finish(self.point(event, True), self.geometry[0], self.image_size, self.to_canvas)
+        else:
+            self.group_editor.drag = None
+            self.canvas.delete('group_drag')
+            self.remove_seedling(event)
+
+    # ── Starting points (seedling anchors) ──────────────────────────────
+    def _other(self):
+        return next(system for system in self.app.systems.values() if system is not self)
+
+    def seedlings_editable(self, pid=None):
+        """Starting points are edited here on plates with their own groups; germination seeds are edited there."""
+        return not self.inherited(pid) and not self.app.inputs_locked() and self.view.get() == PLATE_VIEW
+
+    def _reviewed(self, pid):
+        return any(seed.get('reviewed') for seed in self.anchors.get(pid, ()))
+
+    def _first_frame(self, system, pid):
+        try:
+            frames = self.app._frames_in_range(pid, system.ranges, keep=True)
+        except ValueError:
+            return None
+        return frames[0].frame_idx if frames else None
+
+    def _starting_points(self, pid, frames, groups, drift, redetect=False):
+        """The plate's starting points and where they came from: the other growth tab's, when it starts at the
+        same frame (plants move as they grow, so another start needs its own), else detected here."""
+        other = self._other()
+        if not redetect and not other.inherited(pid) and other.anchors.get(pid) \
+                and self._first_frame(other, pid) == frames[0].frame_idx:
+            return [dict(seed) for seed in other.anchors[pid]], other.name
+        return self._find_anchors(frames, groups, drift, self.anchors.get(pid, ())), None
+
+    def _set_anchors(self, pid, anchors, reviewed):
+        if reviewed:
+            anchors = [dict(seed, reviewed=True) for seed in anchors]
+        self.anchors[pid] = anchors
+        self.invalidate([pid])
+        self.app._autosave_soon()
+        self.render()
+
+    def _show_seedling_note(self):
+        pid = self.pid
+        if not pid:
+            text = ''
+        elif self.inherited(pid):
+            text = ('This plate has germination results: its seeds, reviewed in Seed germination, are the starting '
+                    'points. Leave a seedling out in the Sample list.')
+        elif not self.assigned():
+            text = ('Detect the seedlings to review where tracking starts on each (else tracking detects them). '
+                    'They are found in the first day frame of the range.')
+        else:
+            text = (f'{len(self.assigned())} seedlings{", reviewed" if self._reviewed(pid) else ""}. In the Plate '
+                    'view, click one to remove it; right-click to add one on the seed or where the root meets '
+                    'the shoot.')
+        self.seedling_note.set(text)
+
+    def detect_seedlings(self):
+        app, pid = self.app, self.pid
+        if not pid or app.inputs_locked():
+            return
+        if self.inherited(pid):
+            self._show_seedling_note()
+            return
+        groups = self.get_groups()
+        if not groups:
+            messagebox.showinfo('Select groups', 'Draw at least one group in the Plate view.', parent=app)
+            return
+        try:
+            frames = app._frames_in_range(pid, self.ranges, keep=True)
+        except ValueError as error:
+            messagebox.showwarning('Frame range', str(error), parent=app)
+            return
+        if not frames:
+            return
+        if self._reviewed(pid) and not messagebox.askyesno(
+                'Detect seedlings', 'Replace the starting points you reviewed on this plate with newly detected '
+                'ones?', parent=app):
+            return
+        app.configure(cursor='watch')
+        app.update_idletasks()
+        try:
+            # Detect again when there are points already; else take the other tab's when they fit.
+            found, source = self._starting_points(pid, frames, groups, app._analysis_drift(pid),
+                                                  redetect=bool(self.anchors.get(pid)))
+        except (ValueError, OSError, cv2.error) as error:
+            messagebox.showwarning('Detect seedlings', str(error), parent=app)
+            return
+        finally:
+            app.configure(cursor='')
+        if not found:
+            self.status.set('No seedlings found: check the groups, or start the frame range at a clearer image.')
+            return
+        self._set_anchors(pid, found, reviewed=False)
+        self.status.set(f'Seedlings taken over from {source}: check them on this frame range.' if source
+                        else f'{len(found)} seedlings detected. Review them in the Plate view.')
+        if self.view.get() != PLATE_VIEW:
+            self.view.set(PLATE_VIEW)
+            self.view_changed()
+
+    def remove_seedling(self, event):
+        point = self.point(event)
+        if point is None or not self.seedlings_editable():
+            return
+        seeds = self.assigned()
+        hit = min(seeds, key=lambda s: np.hypot(s['cx'] - point[0], s['cy'] - point[1]), default=None)
+        if hit is None or np.hypot(hit['cx'] - point[0], hit['cy'] - point[1]) * self.geometry[0] > 10:
+            return
+        self._set_anchors(self.pid, [dict(s) for s in self.seeds() if s['id'] != hit['id']], reviewed=True)
+        self.status.set(f'Removed seedling {hit["group_num"]} of {hit["genotype"]}. Track again to update results.')
+
+    def add_seedling(self, event):
+        if not self.seedlings_editable():
+            return
+        point = self.point(event)
+        if point is None:
+            return
+        roi = self.app._roi_for(self.get_groups(), point)
+        if roi is None:
+            self.status.set('Right-click inside a group to add a seedling there.')
+            return
+        anchors = [dict(s) for s in self.seeds()]
+        anchors.append({'id': max((s['id'] for s in anchors), default=0) + 1, 'cx': float(point[0]),
+                        'cy': float(point[1]), 'diameter_px': 4.0, 'area_px': 0.0, 'roi_id': roi['id'],
+                        'detector_version': ROOT_ANCHOR_DETECTOR_VERSION})
+        self._set_anchors(self.pid, anchors, reviewed=True)
+        self.status.set(f'Added a seedling to {roi["name"]}. Track again to update results.')
 
     def to_canvas(self, x, y):
         scale = self.geometry[0]
@@ -934,24 +1105,21 @@ class SystemAssay(GrowthCache):
         live = view == LIVE_CHART_VIEW
         if not live:
             self.live.leave()
-        for widget in (self.legend, self.canvas, self.live, self.review_panel):
+        for widget in (self.legend, self.canvas, self.live, self.review_panel, self.live_top, self.live_options):
             widget.pack_forget()
         if view == PLATE_VIEW:
             # The live chart has its own row of settings, as in germination; it draws the layers ticked here.
             self.legend.pack(anchor='center', pady=4)
-        # The frame player drives the live chart, which has its own framing.
-        if live:
-            self.interior_btn.pack_forget()
-        elif not self.interior_btn.winfo_manager():
-            self.interior_btn.pack(side='left', padx=5)
         content = self.review_panel if view == SAMPLE_LIST_VIEW else self.live if live else self.canvas
         content.pack(fill='both', expand=True)
         if view in (PLATE_VIEW, LIVE_CHART_VIEW):
             self.metric_combo.pack_forget()
             self.scope_box.pack_forget()
-            self.playback.pack(side='left', before=self.view_combo)
+            self.playback.pack(side='left')
             if live:
-                self.hint.set('Play or move the frame slider · Click the chart to open that frame')
+                self.live_top.pack(side='left', after=self.view_combo)
+                self.live_options.pack(side='left', after=self.playback)
+                self.hint.set('')
                 self.live.invalidate()
         else:
             self.pause_playback()
@@ -964,7 +1132,7 @@ class SystemAssay(GrowthCache):
                 self.hint.set('')
             else:
                 self.metric_combo.pack(side='left')
-                self.hint.set('Point at the chart to identify its data')
+                self.hint.set('Point at the chart: identify data')
         self.render()
 
     def render(self):
@@ -1040,10 +1208,13 @@ class SystemAssay(GrowthCache):
         greyscale = self.night_greyscale.get() and frame.mode == 'night'
         if greyscale:
             image = night_grayscale_bgr(image)
+        self._show_seedling_note()
+        parts = []
         if self.group_editor.edit.get():
-            self.hint.set('Drag a group edge to resize' + (' or draw a new group' if not self.inherited() else ''))
-        else:
-            self.hint.set('Scroll to zoom')
+            parts.append('Drag: draw or resize a group' if not self.inherited() else 'Drag: resize a group')
+        if self.seedlings_editable():
+            parts.append('Click: remove seedling · Right-click: add')
+        self.hint.set(' · '.join(parts + ['Scroll: zoom']))
         pic, scale, pad, crop, self.pan, (rows, cols) = _preview_geometry(
             image, self.canvas, self.zoom, self.pan, self.interior.get() and self.app._view_crop())
         if self.full_resolution.get():
@@ -1075,7 +1246,7 @@ class SystemAssay(GrowthCache):
                                         font=UI_FONT_SM)
                 if self._review_target == (self.pid, frame.frame_idx, seed['id']):
                     highlight = x, y, seed['group_num']
-        if self.current(self.pid):
+        if self.show_masks.get() and self.current(self.pid):
             result = self.results[self.pid]
             for overlay in result['overlays'].get(frame.frame_idx, {}).values():
                 if self.is_shoot:
@@ -1268,11 +1439,12 @@ class SystemAssay(GrowthCache):
         drift = app._analysis_drift(pid)
         assigned = self.assigned()
         existing = self.anchors.get(pid, ())
-        needs_update = not self.is_shoot and any(
+        # Points from an older detector are found again, unless the user has reviewed them.
+        needs_update = not self.is_shoot and not self._reviewed(pid) and any(
             s.get('detector_version') != ROOT_ANCHOR_DETECTOR_VERSION for s in existing)
         if not self.inherited() and (not assigned or needs_update):
             try:
-                found = self._find_anchors(frames, groups, drift, existing)
+                found, _ = self._starting_points(pid, frames, groups, drift)
             except (ValueError, OSError, cv2.error) as error:
                 messagebox.showwarning('Root tracking', str(error), parent=app)
                 return

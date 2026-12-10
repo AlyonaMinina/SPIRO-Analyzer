@@ -151,6 +151,9 @@ ROOT_SHIFT_HOURS = 24.0
 SHOOT_EDGE_CM = 0.1
 # An adventitious root descends from where it starts by at least this fraction of its length.
 ADVENTITIOUS_DESCENT = 0.5
+# The length a new trace is judged against grows from frame to frame by at most twice the fastest root
+# growth, or by this much: a sudden longer trace raises it only step by step, as later frames repeat it.
+REFERENCE_SLACK_CM = 0.1
 
 
 def _row_ridges(gray, contrast, reach, top=0, bottom=None):
@@ -548,7 +551,13 @@ def _root_paths(root, seed, center, attach_distance, previous_root=None, *,
         slack = np.clip(.07 * best_support, .25 * attach_distance, 2 * attach_distance)
         following = reached[guided_support[reached] >= best_support - slack]
         if np.isfinite(reach[following]).any():
-            tip = int(following[np.argmax(reach[following])])
+            free_tip, tip = tip, int(following[np.argmax(reach[following])])
+            # An early trace can go the wrong way (up the hypocotyl or round the seed coat of a radicle).
+            # Where the root reaches far beyond and below anything that continues it, the earlier trace
+            # was wrong, not the root: follow the root, or the error is kept in every later frame.
+            if (score[free_tip] > 2 * score[tip] + 2 * attach_distance
+                    and y[free_tip] > y[tip] + 2 * attach_distance):
+                tip = free_tip
     separate_axes = []
     if adventitious is not None and min_branch_length is not None and len(sources) > 1:
         # A separate axis must have its own crown attachment. A branch that
@@ -959,6 +968,28 @@ def _exclude_seed(mask, x, y, template):
         mask[top-y:bottom-y, left-x:right-x] &= ~seed[top-py:bottom-py, left-px:right-px]
 
 
+def _touched_seed(shoot, seed, native_scale):
+    """The seed pixels to add to a shoot that touches the seed (cotyledons and hypocotyl often lie over it,
+    and leaving it out cut a notch in the outline). Nothing while no shoot reaches the seed."""
+    if not shoot.any() or not seed.any():
+        return np.zeros_like(shoot)
+    reach = max(3, round(native_scale)) | 1
+    near = cv2.dilate(shoot.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)))
+    return seed.astype(bool) if (near.astype(bool) & seed.astype(bool)).any() else np.zeros_like(shoot)
+
+
+def _seed_in_region(shape, x, y, template):
+    """The seed template as a mask over a region at (x, y) of the given shape."""
+    seed = np.zeros(shape, bool)
+    px, py = template[0]
+    source = template[1]
+    left, top = max(x, px), max(y, py)
+    right, bottom = min(x + shape[1], px + source.shape[1]), min(y + shape[0], py + source.shape[0])
+    if left < right and top < bottom:
+        seed[top-y:bottom-y, left-x:right-x] = source[top-py:bottom-py, left-px:right-px]
+    return seed
+
+
 def _attached_to_crown(shoot, center, scale):
     """The shoot pieces at the crown, or joined to it through other shoot pieces.
 
@@ -1010,6 +1041,7 @@ def _pale_shoot(pale, center, outline, template, sx, sy, scale):
     expanded = cv2.dilate(supported, kernel).astype(bool) & candidate.astype(bool)
     _exclude_seed(expanded, x, y, template)
     visible = expanded | known.astype(bool)
+    visible |= _touched_seed(visible, _seed_in_region(visible.shape, x, y, template), max(sx, sy))
     contours = _preview_outlines(visible, x, y, sx, sy)
     return (contours, float(visible.sum() * (10_000 / scale) ** 2), (x, y, visible)) if contours else None
 
@@ -1045,6 +1077,7 @@ def _guided_shoot(delta, colored, prior, template, threshold, sx, sy, scale):
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
     band = cv2.dilate(shifted, kernel).astype(bool)
     visible = cv2.morphologyEx((estimate & band).astype(np.uint8), cv2.MORPH_CLOSE, kernel).astype(bool) & band
+    visible |= _touched_seed(visible, _seed_in_region(visible.shape, x, y, template), max(sx, sy))
     contours = _preview_outlines(visible, x, y, sx, sy)
     return (contours, float(visible.sum() * (10_000 / scale) ** 2), (x, y, visible)) if contours else None
 
@@ -1167,7 +1200,8 @@ def _start_at_border(plant, shoot, path, center, greenness, guide_start, native_
     if len(path) < 2:
         return path
     start = np.rint(path[0]).astype(int)
-    if not plant[start[1], start[0]]:
+    # A trace can start just outside the plant's region (a seedling anchored at its edge): leave it as it is.
+    if not (0 <= start[0] < plant.shape[1] and 0 <= start[1] < plant.shape[0]) or not plant[start[1], start[0]]:
         return path
     width = cv2.distanceTransform(plant.astype(np.uint8), cv2.DIST_L2, 5)
     # Cheaper along the middle of the stem, so the route follows its centre line.
@@ -1189,7 +1223,11 @@ def _start_at_border(plant, shoot, path, center, greenness, guide_start, native_
         return np.vstack((route[border:stem_end].astype(path.dtype), path))
 
     if greenness is not None:
-        leaf = np.argwhere((shoot | (greenness >= BORDER_LEAF_GREEN)) & np.isfinite(costs))
+        # Up to leaf-coloured tissue: the shoot mask can take in the upper root (a dense root-hair zone),
+        # and the border cues then decide where along that stretch the root starts.
+        leaf = np.argwhere((greenness >= BORDER_LEAF_GREEN) & np.isfinite(costs))
+        if not len(leaf):
+            leaf = np.argwhere(shoot & np.isfinite(costs))
         route = stem_from(leaf[np.argmin(costs[leaf[:, 0], leaf[:, 1]])]) if len(leaf) else None
         if route is not None:
             arc = _arc_length(route)
@@ -1326,6 +1364,14 @@ def _plant_measurement(labels, stats, component, colored, template, center, sx, 
         else:
             shoot_status = 'no_daylight_overlap'
     shoot = _attached_to_crown(shoot, (center[0] - x, center[1] - y), scale)
+    # Shoot area and outline include the seed it touches; the root steps below use the shoot without it.
+    whole_shoot = shoot | _touched_seed(shoot, seed, max(sx, sy))
+    if colored is not None:
+        # A green colour fringe along the edge of the upper root joins the hypocotyl when leaf gaps are closed.
+        # Narrower than the stem, it is no shoot to the root steps: left in, the band around it hides the
+        # upper root. Green spots further down the root that the fringe joined to the crown are root again.
+        shoot = _attached_to_crown(cv2.morphologyEx(shoot.astype(np.uint8), cv2.MORPH_OPEN, kernel).astype(bool),
+                                   (center[0] - x, center[1] - y), scale)
     halo = max(2, round(1.25 * max(sx, sy)))
     shoot_border = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * halo + 1, 2 * halo + 1))
     near_shoot = cv2.dilate(shoot.astype(np.uint8), shoot_border).astype(bool)
@@ -1342,9 +1388,11 @@ def _plant_measurement(labels, stats, component, colored, template, center, sx, 
                                                delta, threshold, (x, y), sx, sy, guide.laterals)
     lateral_guides = ([lateral * (sx, sy) - (x, y) for lateral in guide.laterals]
                       if landmarks and guide is not None and guide.laterals else None)
+    # The root attaches to the seed or to the shoot left out around it: where the shoot mask takes in the
+    # upper root (a dense root-hair zone looks like pale hypocotyl), the root below it is still this plant's.
     path, laterals, adventitious, root = _measure_root_paths(
-        root, seed, (center[0] - x, center[1] - y), local_prior, sx, sy, scale, smoothing, keep_primary,
-        lateral_guides)
+        root, seed | (near_shoot & plant), (center[0] - x, center[1] - y), local_prior, sx, sy, scale, smoothing,
+        keep_primary, lateral_guides)
     if adventitious and shoot.any():
         # A root from the crown grows away from the shoot. A trace that mostly runs
         # along it follows the edge of a leaf or petiole the shoot mask left out.
@@ -1372,17 +1420,17 @@ def _plant_measurement(labels, stats, component, colored, template, center, sx, 
     length = _trace_length_in_cm(path, scale)
     lateral_length = sum(_trace_length_in_cm(branch, scale) for branch in laterals)
     adventitious_length = sum(_trace_length_in_cm(axis, scale) for axis in adventitious)
-    shoot_area = (float(shoot.sum() * (cm_per_pixel * 10_000) ** 2)
+    shoot_area = (float(whole_shoot.sum() * (cm_per_pixel * 10_000) ** 2)
                   if shoot_status in ('measured', 'estimated_from_daylight') else None)
     root_preview = ((path + (x, y)) / (sx, sy)).astype(np.float32)
     sample_y, sample_x = np.where(plant[::3, ::3])
     samples = (sample_y * 3 + y, sample_x * 3 + x)
     outlines = GrowthOverlay(_preview_outlines(seed & plant, x, y, sx, sy), root_preview,
-                             _preview_outlines(shoot, x, y, sx, sy),
+                             _preview_outlines(whole_shoot, x, y, sx, sy),
                              tuple(((branch + (x, y)) / (sx, sy)).astype(np.float32) for branch in laterals),
                              tuple(((axis + (x, y)) / (sx, sy)).astype(np.float32) for axis in adventitious))
     return (length, lateral_length, adventitious_length, shoot_area, shoot_status, end_at_edge,
-            outlines, samples, (x, y, shoot), (x, y, root))
+            outlines, samples, (x, y, whole_shoot), (x, y, root))
 
 
 def _recover_root(delta, threshold, previous, current, center, sx, sy, scale, smoothing, keep_primary=True,
@@ -1414,6 +1462,7 @@ def _recover_root(delta, threshold, previous, current, center, sx, sy, scale, sm
             polygons = [np.rint(c * (sx, sy) - (x, y)).astype(np.int32) for c in outlines]
             if exclude is None:
                 shoot = cv2.fillPoly(np.zeros_like(seed), polygons, 1)
+                shoot[seed > 0] = 0     # the shoot outline includes the seed it touches; root steps leave it out
                 # The established root was traced with the shoot excluded, so a
                 # "shoot" piece it runs through is a green-tinted stretch of root.
                 count, pieces = cv2.connectedComponents(shoot)
@@ -2040,6 +2089,30 @@ def _outside_growth(series, field, minimum, fraction):
     return outside
 
 
+def _detach_from_rim(foreground, labels, big, native_scale):
+    """Cut plants off the plate rim or holder they have grown into.
+
+    A root reaching the bottom of the plate joins the rim, and the plant then belongs to an object the size
+    of the plate, which is no plant at all. The rim is thicker than a root: what survives an opening wider
+    than a hypocotyl, in pieces of plate size, is rim (leaves survive it too, but as small pieces). Removing
+    it with a narrow band around it leaves the plants it touched as objects of their own.
+    """
+    f = 4
+    height, width = foreground.shape
+    small = cv2.resize(np.isin(labels, big).astype(np.uint8) * 255, (width // f, height // f),
+                       interpolation=cv2.INTER_AREA) >= 128
+    size = max(3, round(8 * native_scale / f)) | 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+    thick = cv2.morphologyEx(small.astype(np.uint8), cv2.MORPH_OPEN, kernel)
+    count, pieces, stats, _ = cv2.connectedComponentsWithStats(thick)
+    rim = np.isin(pieces, np.flatnonzero(stats[:, cv2.CC_STAT_AREA] * f * f > .005 * labels.size)[1:])
+    band = max(3, 2 * round(2 * native_scale / f) + 1)
+    rim = cv2.dilate(rim.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (band, band)))
+    rim = cv2.resize(rim, (width, height), interpolation=cv2.INTER_NEAREST).astype(bool)
+    # Only the objects joined to the rim lose the band: a root that merely comes close keeps its tip.
+    return np.where(rim & np.isin(labels, big), 0, foreground).astype(foreground.dtype)
+
+
 def _split_shared(labels, stats, label, owners, templates, guides, sx, sy):
     """Divide a foreground region shared by touching seedlings between them.
 
@@ -2107,6 +2180,21 @@ def track_growth(plate_id, seeds, germination, seed_measurements, frames, images
     onsets = {sid: g for sid, g in germination.items() if g.germinated and g.frame_reported is not None}
     templates, previous = {}, {}
     previous_roots = dict(initial_root_guides or {})
+    reference_times = {}
+
+    def reference_length(sid, length, previous_length):
+        """The length the next trace is judged against (as incomplete, or for recovery).
+
+        A trace that runs into a neighbour's root or up the shoot is far longer than the root can have
+        grown. As the length to beat it would reject every correct trace after it, so the reference grows
+        no faster than a root can.
+        """
+        if previous_length > 0 and sid in reference_times:
+            hours = max(0.0, frame.elapsed_h - reference_times[sid])
+            length = min(length, previous_length + max(
+                REFERENCE_SLACK_CM, 2 * float(settings['max_growth_mm_h']) / 10 * hours))
+        reference_times[sid] = frame.elapsed_h
+        return length
     daylight_shoots, shoot_guides = {}, {}
     last_shape = None
     pending = None
@@ -2141,6 +2229,12 @@ def track_growth(plate_id, seeds, germination, seed_measurements, frames, images
                 last_shape = (h, w)
             foreground, colored, delta, threshold = _foreground(image, frame.mode, max(sx, sy), segmentation)
             count, labels, stats, _ = cv2.connectedComponentsWithStats(foreground)
+            big = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] > .06 * labels.size)
+            big = big[big > 0]
+            if len(big) and any(np.isin(labels[y:y+anchor.shape[0], x:x+anchor.shape[1]][anchor], big).any()
+                                for (x, y), _, anchor in (templates[s['id']] for s in active)):
+                foreground = _detach_from_rim(foreground, labels, big, max(sx, sy))
+                count, labels, stats, _ = cv2.connectedComponentsWithStats(foreground)
             choices = {}
             for s in seeds:
                 sid = s['id']
@@ -2259,7 +2353,7 @@ def track_growth(plate_id, seeds, germination, seed_measurements, frames, images
 
             if row.root_length_cm is not None:
                 previous[sid] = samples
-                previous_roots[sid] = current, row.root_length_cm
+                previous_roots[sid] = current, reference_length(sid, row.root_length_cm, previous_length)
                 direct[sid] = current, row.root_length_cm
             if row.root_length_cm is None:
                 current = current._replace(primary=current.primary[:0], laterals=(), adventitious=())
@@ -2274,7 +2368,8 @@ def track_growth(plate_id, seeds, germination, seed_measurements, frames, images
                                                          shoot=current.shoot or guide.shoot,
                                                          laterals=current.laterals or guide.laterals,
                                                          adventitious=current.adventitious or guide.adventitious)
-                        previous_roots[sid] = updated_guide, row.root_length_cm
+                        previous_roots[sid] = updated_guide, reference_length(sid, row.root_length_cm,
+                                                                              previous_length)
                 elif sid in last_resolved:
                     retry[sid] = row, current, center
             # Keep the more permissive shoot measurement independent of the

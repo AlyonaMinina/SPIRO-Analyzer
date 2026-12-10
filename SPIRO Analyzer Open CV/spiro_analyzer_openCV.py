@@ -594,8 +594,15 @@ class SpiroApp(PreparationTab, GerminationTab, Storage, SpiroBase):
             if task and tab != busy:
                 name = self._tab_titles[busy].strip()
                 text.set(f'{task[1]} is running in {name}: controls will be available again when it finishes.')
-                if not banner.winfo_manager():
-                    banner.pack(side='top', fill='x', pady=(4, 0), before=pane)
+                # Centred over the preview, like its controls, not over the whole window with the sidebar.
+                try:
+                    sidebar = pane.sashpos(0) if len(pane.panes()) > 1 else 0
+                except tk.TclError:
+                    sidebar = 0
+                if banner.winfo_manager():
+                    banner.pack_configure(padx=(sidebar, 0))
+                else:
+                    banner.pack(side='top', fill='x', pady=(4, 0), padx=(sidebar, 0), before=pane)
             else:
                 banner.pack_forget()
 

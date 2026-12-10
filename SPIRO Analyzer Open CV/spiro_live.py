@@ -19,7 +19,7 @@ from matplotlib.lines import Line2D
 from PIL import Image, ImageDraw, ImageFont
 
 from spiro_assays_v2 import SELECTED_FRAME, metric_name
-from spiro_base import BG, FG, GREEN, UI_FONT, playback_delay, plate_labels, rounded_piltk
+from spiro_base import BG, FG, GREEN, UI_FONT, UI_FONT_SM, playback_delay, plate_labels, rounded_piltk
 from spiro_charts import (CHART_BG, CHART_EDGE, CHART_LEGEND, COLORS, LATERAL_ROOT_COUNT, _chart_foreground, _figure,
                           file_name, germination_curves, group_colors, night_patch, night_spans, shade_nights,
                           value_text)
@@ -27,6 +27,7 @@ from spiro_combine import ASSAY_FOLDERS, stamped_saves
 from spiro_data import DISPLAY_SCALE
 from spiro_drift import night_grayscale_bgr
 from spiro_growth import SHOOT_COLOUR_METRICS
+from spiro_style import HINT
 
 
 LIVE_CHART_VIEW = 'Live chart'
@@ -34,15 +35,13 @@ LIVE_CHART_VIEW = 'Live chart'
 SCALE_BARS = ((1, '1 cm'), (.5, '5 mm'), (.2, '2 mm'), (.1, '1 mm'), (.05, '0.5 mm'), (.02, '0.2 mm'), (.01, '0.1 mm'))
 ALL_GROUPS = 'All groups on this plate'
 CURSOR, DRAW = 'Cursor', 'Draw over time'
-GROUP_ONLY, WHOLE_PLATE = 'Group only', 'Whole plate'
-ANALYSED_RANGE, WHOLE_TIMELAPSE = 'Analysed range', 'Whole time-lapse'
 NOT_GERMINATED = '#e5534b'   # seed rings before germination; germinated seeds turn GREEN
 SURFACE = CHART_BG           # the dark chart background, also used around the plate image
 HEIGHT = 672                 # pixel height of one rendered frame (chart and image)
 PAD, FOOTER = 14, 46         # margin around the plate image and the strip under it
 IMAGE_CACHE = 48
 MAX_ZOOM = 12.0
-HINT_TEXT = 'Scroll on the image to zoom, drag to move it, double-click to see all of it.'
+HINT_TEXT = 'Scroll: zoom · Drag: move · Double-click: reset · Click the chart: open that frame'
 
 
 @lru_cache(maxsize=8)
@@ -637,7 +636,8 @@ class GrowthHost(_Host):
         self.assay = 'shoot' if pane.is_shoot else 'root'
         self.metrics = pane.metrics
         # The traces on the live chart: the mask layers ticked in the Plate view, or none.
-        self.masks = tk.BooleanVar(value=True)
+        # The tab's own setting, so the plate preview and the live chart agree.
+        self.masks = pane.show_masks
 
     @property
     def slider(self):
@@ -693,7 +693,9 @@ class GrowthHost(_Host):
 class LivePanel(ttk.Frame):
     """The Live chart view of a tab. The tab's frame slider drives it; host connects it to the tab."""
 
-    def __init__(self, parent, app, host=None):
+    def __init__(self, parent, app, host=None, top=None, options=None):
+        """top and options are the tab's frames for the chart's settings: top beside the tab's Show menu,
+        options beside its frame player. The export button sits under the image, at its right edge."""
         super().__init__(parent)
         self.app = app
         self.host = host or GerminationHost(app)
@@ -701,31 +703,32 @@ class LivePanel(ttk.Frame):
         self._layout = None
         self.zoom, self.center = 1.0, (0.5, 0.5)
         self._pan = self._pending = self._framed = None
-        controls = ttk.Frame(self)
-        controls.pack(anchor='center', pady=(0, 4))
+        if top is None:
+            top = ttk.Frame(self)
+            top.pack(anchor='center', pady=(0, 2))
+        if options is None:
+            options = ttk.Frame(self)
+            options.pack(anchor='center', pady=(0, 4))
         self.group = tk.StringVar(value=ALL_GROUPS)
-        self.group_combo = self._choice(controls, 'Group', self.group, (ALL_GROUPS,), 24)
+        self.group_combo = self._choice(top, 'Group', self.group, (ALL_GROUPS,), 24)
         self.metric = tk.StringVar()
         if self.host.metrics:
             labels = tuple(self.host.metrics.values())
             self.metric.set(labels[0])
-            self._choice(controls, 'Measurement', self.metric, labels, 24)
-        self.span = tk.StringVar(value=ANALYSED_RANGE)
-        self._choice(controls, 'X axis', self.span, (ANALYSED_RANGE, WHOLE_TIMELAPSE), 15)
+            self._choice(top, 'Measurement', self.metric, labels, 24)
         self.style = tk.StringVar(value=CURSOR)
-        self._choice(controls, 'Style', self.style, (CURSOR, DRAW), 14)
+        self._choice(top, 'Style', self.style, (CURSOR, DRAW), 14)
         if self.host.masks is not None:
-            ttk.Checkbutton(controls, text='Show masks', variable=self.host.masks,
+            ttk.Checkbutton(options, text='Show masks', variable=self.host.masks,
                             command=self.render).pack(side='left', padx=(12, 0))
         # The tab's own setting, so the plate preview and the live chart agree.
-        ttk.Checkbutton(controls, text='Night in greyscale', variable=self.host.night(),
+        ttk.Checkbutton(options, text='Night in greyscale', variable=self.host.night(),
                         command=self.render).pack(side='left', padx=(12, 0))
-        self.export_button = ttk.Button(controls, text='Export GIF / MP4…', command=self.export)
-        self.export_button.pack(side='left', padx=(12, 0))
         self.note = tk.StringVar()
-        ttk.Label(self, textvariable=self.note, foreground=FG, font=UI_FONT).pack(anchor='center')
+        ttk.Label(self, textvariable=self.note, foreground=FG, font=UI_FONT).pack(side='bottom', anchor='center')
         self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0)
         self.canvas.pack(fill='both', expand=True)
+        self.export_button = ttk.Button(self.canvas, text='Export GIF / MP4…', command=self.export)
         self.canvas.bind('<Configure>', lambda _e: self.render())
         self.canvas.bind('<ButtonPress-1>', self._press)
         self.canvas.bind('<B1-Motion>', self._drag)
@@ -736,7 +739,7 @@ class LivePanel(ttk.Frame):
         self._exporting = False
 
     def _choice(self, parent, label, variable, values, width):
-        ttk.Label(parent, text=label).pack(side='left', padx=(12 if parent.winfo_children() else 0, 4))
+        ttk.Label(parent, text=label).pack(side='left', padx=(12, 4))
         combo = ttk.Combobox(parent, textvariable=variable, state='readonly', width=width, values=values,
                              font=UI_FONT)
         combo.pack(side='left')
@@ -768,8 +771,9 @@ class LivePanel(ttk.Frame):
         """What the next live plate is made with: the viewer and the export use the same."""
         # One group is shown cropped to it; all groups within the experiment's crop, which ends the tuple.
         group = self.group.get()
+        # The chart covers the analysed range only.
         return (self.host.pid(), group, group != ALL_GROUPS,
-                self.span.get() == ANALYSED_RANGE, bool(self.host.night().get()), self._metric_key(),
+                True, bool(self.host.night().get()), self._metric_key(),
                 *self.host.extra(), self.app._crop_roi())
 
     def render(self):
@@ -797,13 +801,15 @@ class LivePanel(ttk.Frame):
         if plate is None or plate.key != settings:
             plate = self.plate = self.host.plate(*settings)
             plate.key = settings
-            self.note.set(HINT_TEXT if plate.has_data else self.host.empty_note())
+            self.note.set('' if plate.has_data else self.host.empty_note())
         plate.set_view(self.zoom, self.center)
         # The frame slider covers the frames the chart shows: the analysed range or the whole time-lapse.
         self.host.limit(*plate.span)
         idx = min(self.host.index(), len(plate.frames) - 1)
         frame, image_width = plate.composite(idx, self.style.get())
-        cw, ch = max(1, canvas.winfo_width()), max(1, canvas.winfo_height())
+        # Room below the image for the export button.
+        button_height = self.export_button.winfo_reqheight() + 8
+        cw, ch = max(1, canvas.winfo_width()), max(1, canvas.winfo_height() - button_height)
         factor = min(cw / frame.width, ch / frame.height)
         size = max(1, round(frame.width * factor)), max(1, round(frame.height * factor))
         # A quicker resize keeps playback and dragging smooth; a still frame gets the sharp one.
@@ -813,6 +819,11 @@ class LivePanel(ttk.Frame):
         canvas.delete('all')
         canvas._live_photo = rounded_piltk(frame, canvas)
         canvas.create_image(x, y, anchor='nw', image=canvas._live_photo)
+        # Under the image: how to move around it at the left, the export at the right.
+        canvas.create_window(x + size[0], y + size[1] + 6, anchor='ne', window=self.export_button)
+        if plate.has_data:
+            canvas.create_text(x + 4, y + size[1] + 6 + self.export_button.winfo_reqheight() / 2, anchor='w',
+                               text=HINT_TEXT, fill=HINT, font=UI_FONT_SM)
         self._layout = x, y, factor, image_width, plate.chart_layers()[0].width
 
     def _render_soon(self):

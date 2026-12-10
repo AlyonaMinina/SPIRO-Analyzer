@@ -3,6 +3,7 @@ segmentation settings and chart hover labels."""
 
 import numpy as np
 import tkinter as tk
+import tkinter.font as tkfont
 from spiro_base import (BG, BUTTON_GREEN, FG, GREEN, GradientBar, PANEL, ROI_OUTLINE, RoundedButton, UI_FONT_BOLD,
                         UI_FONT_SM, YELLOW, respell, tidy_label)
 from spiro_growth import LOCAL_MEDIAN, ROLLING_BALL, THIN_LINES_AUTOMATIC, THIN_LINES_OFF, THIN_LINES_ON
@@ -677,14 +678,33 @@ class GroupEditor:
 
 
 class SaveIndicator:
-    """Saving status and progress, centred in a tab footer."""
+    """Saving status and progress, centred in the room the tab footer's other texts leave, so it never covers
+    them. Made after the footer's left-hand texts. A text too long for that room loses its beginning, so the
+    end of a folder path, which tells saves apart, stays readable."""
 
     def __init__(self, footer):
-        box = ttk.Frame(footer)
-        box.place(relx=.5, rely=.5, anchor='center')
+        self.box = ttk.Frame(footer)
+        self.box.pack(side='left', expand=True, fill='x')
+        inner = ttk.Frame(self.box)
+        inner.pack(anchor='center')
         self.text = tk.StringVar()
-        ttk.Label(box, textvariable=self.text, font=UI_FONT_SM, foreground=GREEN).pack(side='left')
-        self.bar = GradientBar(box, mode='indeterminate', length=140)
+        self.label = ttk.Label(inner, font=UI_FONT_SM, foreground=GREEN)
+        self.label.pack(side='left')
+        self.bar = GradientBar(inner, mode='indeterminate', length=140)
+        self.text.trace_add('write', lambda *_: self._fit())
+        self.box.bind('<Configure>', lambda _e: self._fit())
+
+    def _fit(self):
+        text = self.text.get()
+        room = self.box.winfo_width() - (self.bar.winfo_reqwidth() + 8 if self.bar.winfo_manager() else 0) - 8
+        if room > 1:
+            font = tkfont.Font(font=self.label.cget('font'))
+            if font.measure(text) > room:
+                start = 0
+                while start < len(text) and font.measure('…' + text[start:]) > room:
+                    start += 1
+                text = '…' + text[start:]
+        self.label.configure(text=text)
 
     def start(self, text):
         self.text.set(text)
@@ -692,6 +712,7 @@ class SaveIndicator:
         self.bar.configure(mode='indeterminate', value=0)
         self.bar.pack(side='left', padx=(8, 0))
         self.bar.start(15)
+        self._fit()
 
     def update(self, done, total):
         if not self.bar.winfo_manager():

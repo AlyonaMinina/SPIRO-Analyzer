@@ -36,6 +36,7 @@ import pickle
 import shutil
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -196,8 +197,9 @@ class StorageBase:
             writer.writeheader()
             writer.writerows(rows)
 
-    def _collect_session_data(self):
-        """Collect the current GUI state into one JSON-serializable session dict."""
+    def _collect_session_data(self, inline_germination=True):
+        """Collect the current GUI state into one JSON-serializable session dict; without inline_germination,
+        the germination results are left out (the working session keeps them in files of their own)."""
         if not self.experiment:
             return None
         perim_thresh, persist_n = self._track_parameters() or (DEFAULT_PERIM_THRESH, DEFAULT_PERSIST_N)
@@ -273,22 +275,116 @@ class StorageBase:
                 'perim_thresh': perim_thresh,
                 'frame_ranges': self._track_ranges.copy(),
             },
-            'germination_results': self._collect_germination_results(),
+            'germination_results': self._collect_germination_results() if inline_germination else {},
             'separate_conditions': self.separate_conditions.get(),
             'saved_at': datetime.now().isoformat(),
         }
 
     def _collect_germination_results(self):
         return {
-            pid: {
-                'frames': [Path(frame.path).name for frame in self._tracking_frames(pid)],
-                'settings': self._track_settings.get(pid, {}).copy(),
-                'seeds': {sid: vars(result).copy() for sid, result in self.plate_germ[pid].items()},
-                'measurements': {sid: [vars(m).copy() for m in series]
-                                 for sid, series in self.plate_meas[pid].items()},
-            }
+            pid: self._germination_payload([Path(frame.path).name for frame in self._tracking_frames(pid)],
+                                           self._track_settings.get(pid, {}).copy(), self.plate_germ[pid],
+                                           self.plate_meas[pid])
             for pid in self.plate_germ if self._tracking_is_current(pid)
         }
+
+    @staticmethod
+    def _germination_payload(frames, settings, germ, measurements):
+        return {
+            'frames': frames,
+            'settings': settings,
+            'seeds': {sid: vars(result).copy() for sid, result in germ.items()},
+            'measurements': {sid: [vars(m).copy() for m in series] for sid, series in measurements.items()},
+        }
+
+    # Germination results hold every seed outline of every frame: for a few hundred seeds they take a minute or
+    # more to write, which froze the window at each autosave. The working session keeps them in a file of their
+    # own beside it instead, written once, in the background, each time the results change. Saved results
+    # (the Germination folder) keep them inside their session, so they stay complete when copied elsewhere.
+    def _germination_files(self, folder):
+        """The germination results file of each plate, as {plate: file name}, starting to write the ones not yet
+        written."""
+        folder = folder.resolve()
+        files = {}
+        for pid in self.plate_germ:
+            if not self._tracking_is_current(pid):
+                continue
+            germ, measurements = self.plate_germ[pid], self.plate_meas.get(pid, {})
+            frames = [Path(frame.path).name for frame in self._tracking_frames(pid)]
+            settings = self._track_settings.get(pid, {}).copy()
+            key = self._fingerprint(settings, frames)
+            saved = self._germ_files.get(pid)
+            if not (saved and saved['germ'] is germ and saved['measurements'] is measurements
+                    and saved['key'] == key and saved['path'].parent == folder):
+                path = folder / f'germination_{pid}_{uuid.uuid4().hex[:8]}.json'
+                saved = self._germ_files[pid] = {'germ': germ, 'measurements': measurements, 'key': key,
+                                                 'path': path}
+                self._germ_file_writes.add(path)
+                threading.Thread(target=self._write_germination_file,
+                                 args=(path, frames, settings, germ, measurements), daemon=True).start()
+            files[pid] = saved['path'].name
+        return files
+
+    def _write_germination_file(self, path, frames, settings, germ, measurements):
+        """Runs in the background; germ and measurements are replaced, never changed, when results change."""
+        error = None
+        try:
+            self._write_session(path, self._germination_payload(frames, settings, germ, measurements))
+        except Exception as e:
+            error = e
+        try:
+            self.after(0, self._germination_file_written, path, error)
+        except RuntimeError:    # the window is gone
+            pass
+
+    def _germination_file_written(self, path, error):
+        self._germ_file_writes.discard(path)
+        if error is None:
+            self._prune_germination_files(path.parent)
+            return
+        print(f'[Session autosave] {path.name}: {error}')
+        for pid, saved in list(self._germ_files.items()):
+            if saved['path'] == path:
+                del self._germ_files[pid]   # written again at the next autosave
+
+    def _prune_germination_files(self, folder):
+        """Delete the germination results files in folder that no session there refers to any more."""
+        if self._germ_file_writes:
+            return
+        keep = {saved['path'].name for saved in self._germ_files.values()}
+        for session in folder.glob('*session*.json'):
+            try:
+                if session.stat().st_size > 20_000_000:
+                    continue    # from before: it holds its germination results itself
+                files = json.loads(session.read_text(encoding='utf-8')).get('germination_files')
+            except (OSError, ValueError, AttributeError):
+                return          # never delete what an unreadable session might need
+            if isinstance(files, dict):
+                keep.update(str(name) for name in files.values())
+        for file in folder.glob('germination_*.json'):
+            if file.name not in keep:
+                file.unlink(missing_ok=True)
+
+    @staticmethod
+    def _read_germination_files(session, folder):
+        """Put the results from the session's germination files into session['germination_results']."""
+        files = session.get('germination_files')
+        if not isinstance(files, dict):
+            return
+        results = session.get('germination_results')
+        if not isinstance(results, dict):
+            results = session['germination_results'] = {}
+        for pid, name in files.items():
+            path = Path(folder) / Path(str(name)).name
+            try:
+                with open(path, encoding='utf-8') as file:
+                    result = json.load(file)
+            except (OSError, ValueError) as e:
+                print(f'[Session germination] {pid}: {e}')
+                continue
+            if isinstance(result, dict):
+                result['_file'] = str(path.resolve())
+                results[pid] = result
 
     def _restore_germination_results(self, saved):
         if not isinstance(saved, dict):
@@ -325,6 +421,11 @@ class StorageBase:
                     settings = result.get('settings')
                     if isinstance(settings, dict):
                         self._track_settings[pid] = settings
+                    if result.get('_file'):
+                        # Read from a germination results file: the next autosaves refer to it again.
+                        self._germ_files[pid] = {
+                            'germ': germ, 'measurements': series, 'path': Path(result['_file']),
+                            'key': self._fingerprint(self._track_settings.get(pid, {}).copy(), result['frames'])}
             except (AttributeError, TypeError, ValueError, KeyError) as exc:
                 print(f'[Session germination] {pid}: {exc}')
 
@@ -346,7 +447,10 @@ class StorageBase:
             session_dir = self._session_dir()
             if session_dir is None:
                 return
-            session = self._collect_session_data()
+            session = self._collect_session_data(inline_germination=False)
+            if session is None:
+                return
+            session['germination_files'] = self._germination_files(session_dir)
             latest_path = session_dir / 'latest_session.json'
             self._write_session(latest_path, session)
 
@@ -384,7 +488,18 @@ class StorageBase:
         if self._assay_inputs_locked() or self._assay_save_jobs:
             self.after(200, self._finish_close)
             return
-        self._autosave_session(make_snapshot=True)
+        if not getattr(self, '_close_saved', False):
+            self._close_saved = True
+            self._autosave_session(make_snapshot=True)
+        if self._germ_file_writes:
+            # Germination results still being written: closing now would lose them.
+            if not getattr(self, '_close_title', None):
+                self._close_title = self.title()
+                self.title(f'{self._close_title} - saving germination results before closing…')
+            self.after(200, self._finish_close)
+            return
+        if self.experiment:
+            self._prune_germination_files((self._analysis_dir() / SESSION_FOLDER).resolve())
         self.destroy()
 
     # ══════════════════════════════════════════════════════════════════
@@ -493,6 +608,7 @@ class StorageBase:
         self._begin_experiment_load()
 
         def worker():
+            self._read_germination_files(session, path.parent)
             try:
                 exp = load_experiment(str(folder_path))
             except Exception as e:
@@ -637,8 +753,8 @@ class Storage:
             folder.mkdir(parents=True, exist_ok=True)
             return folder
 
-    def _collect_session_data(self):
-        snapshot = super()._collect_session_data()
+    def _collect_session_data(self, inline_germination=True):
+        snapshot = super()._collect_session_data(inline_germination)
         if snapshot is not None:
             snapshot['growth_change']['v2_assays'] = {key: assay.setup() for key, assay in self.systems.items()}
             snapshot['growth_change']['normalization'] = {'default': self.growth_normalization_default,

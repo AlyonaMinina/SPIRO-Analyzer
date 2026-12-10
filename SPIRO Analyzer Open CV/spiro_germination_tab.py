@@ -500,18 +500,14 @@ class GerminationBase:
     def _on_track_done(self, pid):
         self._seed_render()
         self._refresh_germ_table()
-        germination = self.plate_germ[pid]
-        n_germ = sum(g.germinated for g in germination.values())
-        n_total = len(self.plate_seeds[pid])
+        # The footer keeps to frame and save information: the charts show how many seeds germinated. Only
+        # what was skipped, which no chart shows, is noted here.
         series = tuple(self.plate_meas[pid].values())
         skipped = sum(m.measurement_source == 'unregistered' for m in (series[0] if series else []))
         unreliable = sum(m.measurement_source == 'unreliable_seed_mask' for track in series for m in track)
-        summary = f'{n_germ}/{n_total} seeds germinated on {pid}'
-        if skipped:
-            summary += f' · {skipped} unregistered frames skipped'
-        if unreliable:
-            summary += f' · {unreliable} unreliable seed masks skipped'
-        self._seed_action_status.set(summary)
+        notes = ([f'{skipped} unregistered frames skipped'] if skipped else []) + (
+            [f'{unreliable} unreliable seed masks skipped'] if unreliable else [])
+        self._seed_action_status.set(f'{pid}: {" · ".join(notes)}' if notes else '')
         self._clear_germ_charts()
 
     def _clear_germ_charts(self):
@@ -519,26 +515,29 @@ class GerminationBase:
         if self._germ_view.get() != PLATE_VIEW:
             self._draw_germ_chart()
 
+    def _show_seed_player(self):
+        """The frame player, first in its row (the live chart's options follow it)."""
+        if not self._seed_image_controls.winfo_manager():
+            beside = self._live_options.winfo_manager()
+            self._seed_image_controls.pack(side='left', **({'before': self._live_options} if beside else {}))
+
     def _germ_view_changed(self):
         preview = self._germ_view.get() == PLATE_VIEW
         if preview:
-            if not self._seed_interior_btn.winfo_manager():
-                self._seed_interior_btn.pack(side='left', padx=8)
-            if not self._seed_image_controls.winfo_manager():
-                self._seed_image_controls.pack(before=self._seed_show_label, side='left')
+            self._show_seed_player()
             tk.Misc.tkraise(self._seed_viewer)
-            self._seed_preview_hint.set('Left-click to delete · Right-click to add')
+            self._seed_preview_hint.set('Click: remove seed · Right-click: add')
         else:
             self._seed_image_controls.pack_forget()
             self._seed_playing = False
             self._seed_play_btn.configure(text='▶')
             if self._germ_view.get() == SAMPLE_LIST_VIEW:
                 tk.Misc.tkraise(self._germ_table)
-                self._seed_preview_hint.set('Double-click a seed to open its germination frame')
+                self._seed_preview_hint.set('Double-click a seed: open its germination frame')
                 self._refresh_germ_table()
             else:
                 tk.Misc.tkraise(self._germ_chart)
-                self._seed_preview_hint.set('Click the chart to open the corresponding frame')
+                self._seed_preview_hint.set('Click the chart: open that frame')
                 self._draw_germ_chart()
         self._seed_render()
 
@@ -840,11 +839,7 @@ class GerminationTab:
         ttk.Label(detection, text='Review the detected seeds in the Plate view.',
                   style='Sidebar.TLabel', wraplength=265).pack(anchor='w', pady=(8, 0))
 
-        self._germ_segmentation = SegmentationSettings(
-            sidebar.step('Segmentation settings'), SEED_SETTINGS, SEED_SEGMENTATION_DEFAULTS,
-            self._germ_segmentation_changed, self._preview_germ_segmentation,
-            on_load=self._load_germ_settings)
-        step = sidebar.step('Germination tracking')
+        step =sidebar.step('Germination tracking')
         settings = ttk.Frame(step, style='Panel.TFrame')
         settings.pack(fill='x')
         settings.columnconfigure(0, weight=1)
@@ -870,30 +865,39 @@ class GerminationTab:
         ttk.Checkbutton(step, text='Save masks for debugging', variable=self._germ_debug,
                         style='Panel.TCheckbutton', command=self._export_current_germ_masks).pack(
             anchor='w', pady=(5, 0))
+        # Last: the defaults suit most plates, so these are for when a result looks wrong.
+        self._germ_segmentation = SegmentationSettings(
+            sidebar.step('Segmentation settings (optional)'), SEED_SETTINGS, SEED_SEGMENTATION_DEFAULTS,
+            self._germ_segmentation_changed, self._preview_germ_segmentation,
+            on_load=self._load_germ_settings)
         self._build_germination_preview(pane)
 
     def _build_germination_preview(self, pane):
         viewer = ttk.Frame(pane, padding=(8, 4))
         pane.add(viewer, weight=1)
         self._seed_preview_hint = tk.StringVar()
+        # Below the image, so the controls above it stay uncluttered.
         ttk.Label(viewer, textvariable=self._seed_preview_hint, foreground=HINT,
-                  font=UI_FONT_SM, anchor='center').pack(fill='x', pady=(0, 4))
+                  font=UI_FONT_SM, anchor='center').pack(side='bottom', fill='x', pady=(4, 0))
+        # Two centred rows: what is shown (and the live chart's choices), then the frame player.
         bar = ttk.Frame(viewer)
         bar.pack(anchor='center', pady=(0, 4))
-        self._seed_image_controls = controls = ttk.Frame(bar)
+        top = ttk.Frame(bar)
+        top.pack(anchor='center')
+        self._seed_player_row = player = ttk.Frame(bar)
+        player.pack(anchor='center', pady=(4, 0))
+        self._seed_image_controls = controls = ttk.Frame(player)
         controls.pack(side='left')
         self._seed_frame_number = tk.StringVar(value='—')
         self._seed_play_btn, self._seed_slider, self._seed_speed = self._build_playback(
             controls, self._seed_toggle_play, self._on_seed_slide, frame_number=self._seed_frame_number)
-        self._seed_interior = tk.BooleanVar(value=False)
-        self._seed_interior_btn = ttk.Checkbutton(controls, text='Cropped view',
-                                                variable=self._seed_interior, command=self._seed_toggle_interior)
-        self._seed_interior_btn.pack(side='left', padx=8)
-        self._seed_show_label = ttk.Label(bar, text='Show')
-        self._seed_show_label.pack(side='left', padx=(8, 4))
+        self._seed_show_label = ttk.Label(top, text='Show')
+        self._seed_show_label.pack(side='left', padx=(0, 4))
         self._germ_view = tk.StringVar(value=PLATE_VIEW)
-        ttk.Combobox(bar, values=(PLATE_VIEW, SAMPLE_LIST_VIEW, CURVE_CHART_VIEW, LIVE_CHART_VIEW),
+        ttk.Combobox(top, values=(PLATE_VIEW, SAMPLE_LIST_VIEW, CURVE_CHART_VIEW, LIVE_CHART_VIEW),
                      textvariable=self._germ_view, state='readonly', width=14, font=UI_FONT).pack(side='left')
+        # Filled by the live chart; shown with it.
+        self._live_top, self._live_options = ttk.Frame(top), ttk.Frame(player)
 
         self._germ_mask_bar = ttk.Frame(viewer)
         self._germ_mask_bar.pack(anchor='center', pady=(0, 4))
@@ -906,6 +910,10 @@ class GerminationTab:
         self._germ_full_resolution = tk.BooleanVar(value=False)
         ttk.Checkbutton(self._germ_mask_bar, text='Full resolution', variable=self._germ_full_resolution,
                         command=self._seed_render).pack(side='left', padx=4)
+        self._seed_interior = tk.BooleanVar(value=False)
+        self._seed_interior_btn = ttk.Checkbutton(self._germ_mask_bar, text='Cropped view',
+                                                variable=self._seed_interior, command=self._seed_toggle_interior)
+        self._seed_interior_btn.pack(side='left', padx=4)
 
         body = ttk.Frame(viewer)
         body.pack(fill='both', expand=True)
@@ -931,7 +939,7 @@ class GerminationTab:
         self._germ_chart = tk.Canvas(body, bg=BG, highlightthickness=0)
         self._germ_chart.grid(row=0, column=0, sticky='nsew')
         self._germ_chart.bind('<Configure>', lambda _event: self._draw_germ_chart())
-        self._live = LivePanel(body, self)
+        self._live = LivePanel(body, self, top=self._live_top, options=self._live_options)
         self._live.grid(row=0, column=0, sticky='nsew')
         self._seed_viewer = tk.Canvas(body, bg=BG, highlightthickness=0)
         self._seed_viewer.grid(row=0, column=0, sticky='nsew')
@@ -1033,9 +1041,10 @@ class GerminationTab:
             _, pad, _, size = self._seed_zoom_geometry
             self.germ_groups.highlight(self._germ_to_canvas, pad, size)
             self.germ_groups.handles(self._germ_to_canvas, pad, size)
-            self._seed_preview_hint.set('Drag to draw or resize a group · Click a seed to remove · Right-click to add · Scroll to zoom')
+            self._seed_preview_hint.set('Drag: draw or resize a group · Click: remove seed · Right-click: add · '
+                                        'Scroll: zoom')
         elif self.inputs_locked():
-            self._seed_preview_hint.set('Group and seed editing is paused during processing')
+            self._seed_preview_hint.set('Editing paused while processing')
         else:
             self._seed_preview_hint.set('')
 
@@ -1058,19 +1067,21 @@ class GerminationTab:
             self._germ_mask_bar.pack_forget()
         if self._germ_view.get() == LIVE_CHART_VIEW:
             # The frame player drives the live chart, so its controls stay; the live chart has its own framing.
-            self._seed_interior_btn.pack_forget()
-            if not self._seed_image_controls.winfo_manager():
-                self._seed_image_controls.pack(before=self._seed_show_label, side='left')
+            self._show_seed_player()
+            self._live_top.pack(side='left')
+            self._live_options.pack(side='left')
             tk.Misc.tkraise(self._live)
-            self._seed_preview_hint.set('Play or move the frame slider · Click the chart to open that frame')
+            self._seed_preview_hint.set('')
             # Seeds, groups or germination may have changed in another view.
             self._live.invalidate()
             self._seed_render()
             return
         self._live.leave()
+        self._live_top.pack_forget()
+        self._live_options.pack_forget()
         super()._germ_view_changed()
         if self._germ_view.get() not in (PLATE_VIEW, SAMPLE_LIST_VIEW):
-            self._seed_preview_hint.set('Point at a step in the curve to see which seeds germinated there')
+            self._seed_preview_hint.set('Point at a step: which seeds germinated')
 
     def _draw_germ_chart(self):
         if self._germ_view.get() == LIVE_CHART_VIEW:

@@ -655,10 +655,10 @@ class PreparationTab:
         self._drift_section = preview = ttk.Frame(self._setup_split, padding=(6, 2))
         ttk.Label(preview, textvariable=self._drift_notice, wraplength=670,
                   font=UI_FONT_SM).pack(side='bottom', anchor='w', padx=8)
-        ttk.Label(preview, text='Scroll to zoom · Drag to pan both previews',
-                  foreground=HINT, font=UI_FONT_SM).pack(pady=5)
+        ttk.Label(preview, text='Scroll: zoom · Drag: pan both previews',
+                  foreground=HINT, font=UI_FONT_SM).pack(side='bottom', pady=(4, 0))
         bar = ttk.Frame(preview)
-        bar.pack(pady=(0, 5))
+        bar.pack(pady=5)
         self._drift_frame_number = tk.StringVar(value='—')
         self._drift_play_btn, self._drift_slider, self._drift_speed = self._build_playback(
             bar, self._drift_toggle_play, self._on_drift_slide, frame_number=self._drift_frame_number,
@@ -705,10 +705,10 @@ class PreparationTab:
     def _build_scale_preview(self, pane):
         self._scale_section = view = ttk.Frame(pane)
         pane.add(view, weight=1)
-        ttk.Label(view, text='Scroll to zoom · Drag to pan · Align the line with the 1 cm scale bar',
-                  foreground=HINT, font=UI_FONT_SM, anchor='center').pack(fill='x', pady=(12, 8))
+        ttk.Label(view, text='Align the line with the 1 cm scale bar · Scroll: zoom · Drag: pan',
+                  foreground=HINT, font=UI_FONT_SM, anchor='center').pack(side='bottom', fill='x', pady=(4, 8))
         self._scale_canvas = canvas = tk.Canvas(view, bg=BG, cursor='crosshair', highlightthickness=0)
-        canvas.pack(fill='both', expand=True)
+        canvas.pack(fill='both', expand=True, pady=(12, 0))
         canvas.bind('<Configure>', lambda _event: self._scale_redraw())
         canvas.bind('<ButtonPress-1>', self._scale_press)
         canvas.bind('<B1-Motion>', self._scale_drag)

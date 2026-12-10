@@ -131,7 +131,7 @@ Final germination is the percentage of analyzed seeds that germinated by the end
 
 **Live chart**
 <br>
-Plays the plate time-lapse beside the germination curve; the frame slider moves both. Seeds are ringed in red until they germinate and in green from the germination frame on. All three tabs share the same live chart: "Group" chooses the seeds (one group is shown cropped to it), "X axis" the time range, and "Style" whether the curves are complete with a moving cursor ("Cursor") or are drawn as the frames play ("Draw over time"). Nights are shaded grey and labelled "Night". "Export GIF / MP4" saves what the view shows, optionally with night frames in greyscale.
+Plays the plate time-lapse beside the germination curve; the frame slider moves both. Seeds are ringed in red until they germinate and in green from the germination frame on. All three tabs share the same live chart: "Group" chooses the seeds (one group is shown cropped to it) and "Style" whether the curves are complete with a moving cursor ("Cursor") or are drawn as the frames play ("Draw over time"). The chart covers the analysed frames. Nights are shaded grey and labelled "Night". "Export GIF / MP4", under the image, saves what the view shows, optionally with night frames in greyscale.
 
 **Troubleshooting**
 <br>
@@ -154,9 +154,9 @@ Change Segmentation settings, then check the result in the Plate view before you
 - Click and drag to draw a ROI for each test group. If you ran the germination analysis, its groups are loaded automatically; you can adjust the ROI size to fit the roots.
 - If needed, adjust the frame range.
 - Choose what growth is normalized to, that is, which time point counts as 0 h: the germination event detected for each seed (requires the germination analysis to be done first), or any frame you pick ("User-defined time point"). Frames before it get negative times.
-- Tracking can use seed positions from the germination assay or find seedling anchors in the selected groups.
-- Preview segmentation on the current frame to compare settings such as Local median and Rolling ball before running tracking. Segmentation settings show the few settings most images need; the others are in the collapsed Advanced settings section, which is marked (changed) when any of them differs from its default.
+- Detect and review seedlings: where tracking starts on each seedling. Plates with germination results use their germination seeds. Otherwise "Detect seedlings" finds them in the first day frame of the range, or takes them over from the shoot tab when it starts at the same frame. In the Plate view, click a seedling to remove it, right-click to add one.
 - Click "Track root systems".
+- Segmentation settings (optional, the last step): the defaults suit most plates. If a result looks wrong, preview segmentation on the current frame to compare settings such as Local median and Rolling ball, then track again. The few settings most images need are shown; the others are in the collapsed Advanced settings section, marked (changed) when any of them differs from its default.
 <br>
 
 **How roots are quantified**
